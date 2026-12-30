@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Implement an approved STEP plan within scope, update tests, and run deterministic verification.
+description: "Implement an approved STEP plan within scope, update tests, and run deterministic verification."
 model: opus
 effort: medium
 permissionMode: default

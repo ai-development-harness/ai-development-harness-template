@@ -16,6 +16,7 @@ from __future__ import annotations
 from unittest.mock import patch
 from contextlib import contextmanager
 from pathlib import Path
+import fnmatch
 import json
 import os
 import re
@@ -29,6 +30,7 @@ import time
 from typing import Any
 
 from harness_update import UpdateError, adopt_legacy, apply_update, check_update
+from harness_config import load_update_policy
 
 
 from self_test_fixture import copy_effective_harness_checkout, isolate_project_artifacts
@@ -342,6 +344,46 @@ def test_shared_target_modes_and_rollback(tmp: Path) -> None:
 def agents_text(project_body: str, *, badges: bool) -> str:
     extra = "\n<!-- BADGES:START -->\ntarget badges\n<!-- BADGES:END -->\n" if badges else ""
     return f"# Agents\n\n<!-- PROJECT:START -->{project_body}<!-- PROJECT:END -->\n{extra}"
+
+
+def test_agent_profiles_policy_partition(_tmp: Path) -> None:
+    """Старый updater получает policy без cross-class overlap."""
+    configured = load_update_policy(SOURCE_ROOT)
+    owned = configured["ownership"]["harness_owned"]
+    generated = ".harness/docs/AGENT_CONFIGURATION.md"
+    assert generated in configured["ownership"]["marker_merge"]
+    assert not any(fnmatch.fnmatchcase(generated, pattern) for pattern in owned)
+    docs = SOURCE_ROOT / ".harness/docs"
+    for path in docs.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(SOURCE_ROOT).as_posix()
+        if relative == generated:
+            continue
+        assert any(fnmatch.fnmatchcase(relative, pattern) for pattern in owned), relative
+
+
+def test_generated_marker_preserves_custom_block(tmp: Path) -> None:
+    """Exact marker_merge сохраняет custom block при partition ownership."""
+    run(SOURCE_ROOT, sys.executable, ".harness/tools/update-artifact-canary.py", "--help")
+    configured = policy(
+        harness_owned=["docs/other.md"],
+        markers={"docs/config.md": ["AGENT-PROFILES"]},
+    )
+    base_doc = "# Config\n\n<!-- AGENT-PROFILES:START -->\ndefault\n<!-- AGENT-PROFILES:END -->\n"
+    target_doc = "# Config v2\n\n<!-- AGENT-PROFILES:START -->\ntarget default\n<!-- AGENT-PROFILES:END -->\n"
+    custom_doc = "# Config\n\n<!-- AGENT-PROFILES:START -->\ncustom profile\n<!-- AGENT-PROFILES:END -->\n"
+    source, project = synthetic_pair(
+        tmp,
+        base={".harness/harness-update.toml": configured, "docs/config.md": base_doc},
+        target={".harness/harness-update.toml": configured, "docs/config.md": target_doc},
+        project_overrides={"docs/config.md": custom_doc},
+    )
+    result = apply_update(project, source_url=str(source))
+    assert result["status"] == "UPDATED", result
+    text = (project / "docs/config.md").read_text()
+    assert "# Config v2" in text and "custom profile" in text, text
+    assert "target default" not in text, text
 
 
 def test_new_marker_block(tmp: Path) -> None:
@@ -1153,6 +1195,8 @@ CASES = [
     test_handover_keeps_file,
     test_project_only_shared_paths,
     test_shared_target_modes_and_rollback,
+    test_agent_profiles_policy_partition,
+    test_generated_marker_preserves_custom_block,
     test_new_marker_block,
     test_validator_failure_rolls_back_everything,
     test_target_code_runs_inside_journal,

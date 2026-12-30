@@ -2,31 +2,31 @@
 
 Цель — тратить дорогой reasoning там, где он действительно повышает качество, а не на механические изменения. Текущий template использует quality-first default для bootstrap/architecture/planning/review: ошибки здесь размножаются по последующим STEP и обходятся дороже дополнительного reasoning.
 
-Harness отделяет **роль** от конкретного AI runtime. Канонические responsibilities задаются protocol/role instructions, а выбор model/effort хранится в adapter-конфигурации:
+Harness отделяет **роль** от конкретного AI runtime. Канонические responsibilities задаются protocol/role instructions, а model/effort/permission/sandbox хранятся в едином источнике `.harness/agent-profiles.toml`.
 
-- Codex: `.codex/config.toml` и `.codex/agents/*.toml`;
-- Claude Code: `.claude/settings.json` и `.claude/agents/*.md`.
+Генератор `.harness/tools/agent_profiles.py` обновляет frontmatter `.claude/agents/*.md`, `.codex/agents/*.toml` и таблицы ниже. Semantic instructions редактируются в body соответствующего Claude role file; генератор переносит их в Codex `developer_instructions`.
 
 Подробности Claude adapter: [`CLAUDE_CODE.md`](CLAUDE_CODE.md).
 
 ## Базовый профиль
 
+<!-- AGENT-PROFILES:START -->
 ### Codex
 
-| Роль | Модель | Effort | Когда |
-|---|---|---|---|
-| initializer | GPT-6.1 Sol | max | bootstrap/re-bootstrap и architecture baseline |
-| architect | GPT-6.1 Sol | max | architecture completeness и долговечные решения |
-| planner | GPT-6.1 Sol | max | contract + architecture analysis перед реализацией |
-| implementer | GPT-5.6 Terra | medium | основной coding volume |
-| reviewer | GPT-6.1 Sol | max | независимый adversarial review |
-| security-reviewer | GPT-6.1 Sol | max | условно, security-sensitive changes |
-| test-reviewer | GPT-5.6 Terra | low | условно, сложная test surface |
-| docs | GPT-5.6 Terra | low | синхронизация документации |
-| mechanic | GPT-5.6 Terra | low | локальная механическая работа |
-| skill-curator | GPT-6.1 Sol | medium | внешние skills требуют careful inspection/provenance |
-| git-operator | GPT-5.6 Terra | medium | diff classification, commit/branch/PR safety |
-| harness-updater | GPT-6.1 Sol | high | BASE/OURS/THEIRS reconciliation и ownership conflicts |
+| Роль | Модель | Effort | Sandbox | Verbosity |
+|---|---|---|---|---|
+| initializer | gpt-6-astra | max | workspace-write | low |
+| architect | gpt-6-astra | max | read-only | low |
+| planner | gpt-6-astra | max | read-only | low |
+| implementer | gpt-6.1-sol | medium | workspace-write | low |
+| reviewer | gpt-6-astra | max | read-only | low |
+| security-reviewer | gpt-6-astra | max | read-only | low |
+| test-reviewer | gpt-6.1-sol | medium | read-only | low |
+| docs | gpt-6.1-sol | medium | workspace-write | low |
+| mechanic | gpt-6.1-sol | medium | workspace-write | low |
+| skill-curator | gpt-6-astra | medium | workspace-write | low |
+| git-operator | gpt-6.1-sol | medium | workspace-write | low |
+| harness-updater | gpt-6-astra | high | workspace-write | low |
 
 ### Claude Code
 
@@ -35,15 +35,16 @@ Harness отделяет **роль** от конкретного AI runtime. К
 | initializer | opus | max | default |
 | architect | opus | max | plan |
 | planner | opus | max | plan |
-| implementer | sonnet | medium | default |
+| implementer | opus | medium | default |
 | reviewer | opus | max | plan |
 | security-reviewer | opus | max | plan |
-| test-reviewer | sonnet | low | plan |
-| docs | sonnet | low | default |
-| mechanic | sonnet | low | default |
+| test-reviewer | opus | medium | plan |
+| docs | opus | medium | default |
+| mechanic | opus | medium | default |
 | skill-curator | opus | medium | default |
-| git-operator | sonnet | medium | default |
+| git-operator | opus | medium | default |
 | harness-updater | opus | high | default |
+<!-- AGENT-PROFILES:END -->
 
 Family aliases в Claude Code выбраны намеренно: они позволяют runtime использовать актуальную разрешённую модель семейства. Проект при необходимости может закрепить конкретный model ID.
 
@@ -100,30 +101,20 @@ Implementer получает готовый task/plan и решает задач
 
 ## Как изменить модель
 
-### Codex
+Измени поля нужной роли в `[roles]` файла `.harness/agent-profiles.toml`: `model_claude`, `effort_claude`, `permission_claude`, `model_codex`, `effort_codex`, `sandbox_codex` или `model_verbosity`. Затем запусти:
 
-Редактируй конкретный `.codex/agents/<role>.toml`:
-
-```toml
-model = "gpt-5.6-terra"
-model_reasoning_effort = "medium"
+```bash
+python3 .harness/tools/agent_profiles.py
+python3 .harness/tools/agent_profiles.py --check
 ```
 
-Root defaults и лимит параллелизма находятся в `.codex/config.toml`.
+Не редактируй generated model/effort/permission/sandbox в `.codex/agents/*.toml`, frontmatter `.claude/agents/*.md` или таблицы этого документа вручную: parity gate вернёт drift. Для изменения semantic instructions редактируй body `.claude/agents/<role>.md` и повтори генерацию.
 
-### Claude Code
+### Root defaults
 
-Редактируй конкретный `.claude/agents/<role>.md`:
+Root defaults и лимит параллелизма Codex находятся в `.codex/config.toml`.
 
-```yaml
----
-model: sonnet
-effort: medium
-permissionMode: default
----
-```
-
-Root defaults находятся в `.claude/settings.json`:
+Root defaults Claude Code находятся в `.claude/settings.json`:
 
 ```json
 {
@@ -132,7 +123,7 @@ Root defaults находятся в `.claude/settings.json`:
 }
 ```
 
-Tracked Codex и Claude role configs относятся к `shared`, поэтому пользовательские изменения сохраняются при Harness update через 3-way merge.
+Source `.harness/agent-profiles.toml` и generated role configs относятся к `shared`: пользовательский source сохраняется при Harness update через 3-way merge. Generated блок `AGENT-PROFILES` в этом документе относится к `marker_merge` и сохраняется вместе с source; после обновления запусти генератор для восстановления всех targets.
 
 ## Локальные настройки runtime
 

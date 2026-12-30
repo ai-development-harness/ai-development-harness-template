@@ -528,7 +528,7 @@ def _yaml_scalar(value: Any) -> str:
     if not isinstance(value, str):
         raise DocumentError(f"unsupported frontmatter scalar type: {type(value).__name__}")
 
-    if re.fullmatch(r"[A-Za-z0-9_./:@+#\-]+", value):
+    if not value.startswith("@") and re.fullmatch(r"[A-Za-z0-9_./:@+#\-]+", value):
         try:
             parsed = parse_yaml_subset(f"value: {value}\n").get("value")
         except ConfigError:

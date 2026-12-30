@@ -18,6 +18,7 @@ Workflow запускает baseline validator, public CLI smoke checks и ед�
 
 ```bash
 python3 .harness/tools/validate.py --mode ci
+python3 .harness/tools/agent_profiles.py --check
 python3 .harness/tools/check-command-references.py --json
 python3 .harness/tools/validate-command.py --json -- 'GIT CHECK > COMMIT > PUSH > PR'
 python3 .harness/tools/run-self-tests.py

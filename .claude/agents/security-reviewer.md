@@ -1,6 +1,6 @@
 ---
 name: security-reviewer
-description: Perform adversarial security review for security-sensitive changes only.
+description: "Perform adversarial security review for security-sensitive changes only."
 model: opus
 effort: max
 permissionMode: plan

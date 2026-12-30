@@ -71,7 +71,7 @@ source cache для corrective STEP проверяется по pinned sha256; �
 
 ## Что относится к control plane Harness
 
-Основное правило: internal implementation и human-readable core documentation собраны под `.harness/**`, но сам namespace не является единой ownership class. `.harness/docs/**` и `.harness/tools/**` относятся к core, `.harness/manifest.yaml` и `.harness/git-policy.toml` являются shared, а `.harness/local/**` — local-only operational state.
+Основное правило: internal implementation и human-readable core documentation собраны под `.harness/**`, но сам namespace не является единой ownership class. `.harness/docs/**` и `.harness/tools/**` относятся к core, кроме `.harness/docs/AGENT_CONFIGURATION.md`, который отдельно относится к `marker_merge` для generated блока `AGENT-PROFILES`; `.harness/manifest.yaml`, `.harness/git-policy.toml` и `.harness/agent-profiles.toml` являются shared, а `.harness/local/**` — local-only operational state.
 
 Отдельно снаружи остаются integration surfaces, потому что их расположение определяется runtime/repository conventions:
 
@@ -84,7 +84,7 @@ Colocated `TEMPLATE.md` рядом с REQ/ADR/STEP и другими project art
 
 ## Что относится к конкретному проекту
 
-- generated blocks README/AGENTS;
+- generated blocks README/AGENTS и `AGENT-PROFILES` таблица agent configuration;
 - `docs/PROJECT.md`;
 - requirements;
 - ADR;

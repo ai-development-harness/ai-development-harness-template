@@ -92,7 +92,7 @@ def _scalar(raw: str) -> Any:
         return value[1:-1].replace("''", "'")
     # Harness не использует YAML anchors/tags/flow collections: их лучше
     # отвергнуть, чем интерпретировать иначе в разных tools.
-    if value.startswith(("[", "{", "&", "*", "!")):
+    if value.startswith(("[", "{", "&", "*", "!", "@", "`")):
         raise ConfigError(f"unsupported YAML scalar syntax: {value}")
     return value
 

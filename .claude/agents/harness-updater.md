@@ -1,6 +1,6 @@
 ---
 name: harness-updater
-description: Check and safely reconcile the Harness protocol layer with immutable upstream release tags while preserving project-owned state.
+description: "Check and safely reconcile the Harness protocol layer with immutable upstream release tags while preserving project-owned state."
 model: opus
 effort: high
 permissionMode: default

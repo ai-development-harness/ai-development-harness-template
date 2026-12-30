@@ -1,6 +1,6 @@
 ---
 name: test-reviewer
-description: Review test coverage, edge cases and verification adequacy without changing implementation.
+description: "Review test coverage, edge cases and verification adequacy without changing implementation."
 model: opus
 effort: medium
 permissionMode: plan

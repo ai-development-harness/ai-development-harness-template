@@ -13,7 +13,7 @@ from document_contract import (
     split_frontmatter,
     validate_report_timestamp_identity,
 )
-from harness_config import parse_yaml_subset
+from harness_config import ConfigError, parse_yaml_subset
 
 
 def main() -> int:
@@ -67,6 +67,7 @@ real evidence
         "false_string": "false",
         "null_string": "null",
         "language": "C#",
+        "reserved_at": "@reviewer",
         "architecture_ref": "docs/architecture.md#auth",
         "quoted": "a\\\"b",
         "backslash": "a\\\\b",
@@ -77,6 +78,13 @@ real evidence
     rendered = render_document(frontmatter, "# Round trip")
     parsed, parsed_body = split_frontmatter(rendered)
     assert parsed == frontmatter, (parsed, frontmatter, rendered)
+    assert 'reserved_at: "@reviewer"' in rendered, rendered
+    try:
+        parse_yaml_subset("value: @reviewer\n")
+    except ConfigError:
+        pass
+    else:
+        raise AssertionError("reserved YAML indicator was accepted as a plain scalar")
     assert "# Round trip" in parsed_body
 
     # ``#`` начинает YAML comment только после separation whitespace.

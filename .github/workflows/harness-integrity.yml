@@ -128,6 +128,12 @@ jobs:
         # Пример: `--mode ci` включает CI semantics без mutation.
         run: python3 .harness/tools/validate.py --mode ci
 
+      # Проверить единый source agent profiles и все generated targets отдельным быстрым gate.
+      # Пример: ручной model/effort/permission drift в Claude/Codex/docs даёт non-zero без записи.
+      - name: Validate generated agent profiles
+        # Пример: python3 .harness/tools/agent_profiles.py --check не меняет файлы и ловит drift.
+        run: python3 .harness/tools/agent_profiles.py --check
+
       # Отображаемое имя smoke-test command-reference checker.
       # Пример: подтверждает, что manifest-driven scan запускается на baseline template.
       - name: Validate command reference checker

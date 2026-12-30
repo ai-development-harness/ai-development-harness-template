@@ -533,7 +533,7 @@ def _matches(path: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(path, pattern)
 
 
-def _classify(path: str, ownership: dict[str, list[str]]) -> str | None:
+def classify_ownership(path: str, ownership: dict[str, list[str]]) -> str | None:
     matches = [key for key in OWNERSHIP_CLASSES if any(_matches(path, pat) for pat in ownership[key])]
     if len(matches) > 1:
         raise UpdateError("OWNERSHIP_OVERLAP", f"managed path matches multiple ownership classes: {path}: {matches}")
@@ -541,7 +541,7 @@ def _classify(path: str, ownership: dict[str, list[str]]) -> str | None:
 
 
 def _managed_paths(files: Iterable[str], ownership: dict[str, list[str]]) -> set[str]:
-    return {path for path in files if _classify(path, ownership) is not None}
+    return {path for path in files if classify_ownership(path, ownership) is not None}
 
 
 def _marker_count(text: str, block: str) -> tuple[int, int]:
@@ -780,7 +780,7 @@ def _harness_owned_drift(
     compare_modes = tree.tracks_filemode()
 
     for path in sorted(concrete):
-        if _classify(path, ownership) != "harness_owned":
+        if classify_ownership(path, ownership) != "harness_owned":
             continue
         checked += 1
         base = source.read_bytes(ref, path) if path in entries else MISSING
@@ -838,7 +838,7 @@ def verify_current_release_state(
         label=f"{current}:{UPDATE_POLICY_PATH}",
     )
     ownership = _ownership(base_policy)
-    if _classify(UPDATE_POLICY_PATH, ownership) != "harness_owned":
+    if classify_ownership(UPDATE_POLICY_PATH, ownership) != "harness_owned":
         raise UpdateError(
             "INVALID_UPDATE_POLICY",
             f"{current} must classify {UPDATE_POLICY_PATH} as harness_owned",
@@ -1006,8 +1006,8 @@ def analyze_hop(
     handed_over: list[str] = []
     runtime_changes: list[str] = []
     for path in sorted(concrete):
-        base_class = _classify(path, base_ownership)
-        target_class = _classify(path, target_ownership)
+        base_class = classify_ownership(path, base_ownership)
+        target_class = classify_ownership(path, target_ownership)
         if base_class is None and target_class is None:
             continue
         base = source.read_bytes(hop.source, path) if base_class is not None else MISSING

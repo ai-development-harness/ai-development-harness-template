@@ -24,9 +24,9 @@ def main() -> int:
                 "verification-incremental", "verification-environment", "verification-high-risk", "verification-manual-continuation",
                 "reliable-orchestration-fault", "portable-handoff", "portable-resume",
                 "portable-resume-matrix", "operational-reports", "operational-completion",
-                "operational-integration", "update-engine"}
+                "operational-integration", "update-engine", "runtime-adapter-contract"}
     names = [name for group in ci.GROUPS.values() for name in group]
-    assert set(names) == expected and len(names) == len(expected) == 18
+    assert set(names) == expected and len(names) == len(expected) == 19
     ci.validate_groups()
     # Самые дорогие suites не должны снова делить последовательный job (#389).
     # Эти три теста получают по 900 секунд внутри отдельного 20-минутного job.

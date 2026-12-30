@@ -1,6 +1,6 @@
 ---
 name: architect
-description: Analyze durable architectural decisions, trade-offs, boundaries and ADR needs.
+description: "Analyze durable architectural decisions, trade-offs, boundaries and ADR needs."
 model: opus
 effort: max
 permissionMode: plan

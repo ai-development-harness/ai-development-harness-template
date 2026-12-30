@@ -55,6 +55,7 @@ from command_transitions import (
     validate_transition_table,
 )
 from command_references import DEPRECATED_COMMAND_PATTERNS, find_deprecated_commands
+from agent_profiles import agent_profile_drift_errors
 from context_budget import evaluate_context_budget
 from document_contract import DocumentError, split_frontmatter
 from harness_config import (
@@ -74,6 +75,7 @@ from harness_config import (
     skill_search_max_results,
     update_manifest_path,
 )
+from harness_update import UpdateError, classify_ownership
 from project_integrity import validate_project_integrity
 from project_migration import legacy_manual_bypass_allowed, legacy_schema_pending
 from template_contract import preinit_template_alignment_state
@@ -363,19 +365,16 @@ def validate_required_file_update_ownership(
     for path in required_files:
         if not isinstance(path, str) or not path:
             continue
-        matches = [
-            class_name
-            for class_name, patterns in patterns_by_class.items()
-            if any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
-        ]
-        if not matches:
+        try:
+            classification = classify_ownership(path, patterns_by_class)
+        except UpdateError:
+            errors.append(
+                "required file matches multiple updater ownership classes: " + path
+            )
+            continue
+        if classification is None:
             errors.append(
                 f"required file is not covered by updater ownership: {path}"
-            )
-        elif len(matches) > 1:
-            errors.append(
-                "required file matches multiple updater ownership classes: "
-                f"{path}: {', '.join(matches)}"
             )
 
 
@@ -1014,6 +1013,11 @@ def validate_runtime_surface(
             errors.append(f"invalid tracked TOML {rel}: {exc}")
 
     required_agents = policy.get("required_agents", [])
+
+    # Legacy/synthetic projects без managed source сохраняют прежний adapter gate.
+    # Наличие source включает единый generator parity contract без subprocess.
+    if (root / ".harness/agent-profiles.toml").is_file():
+        errors.extend(agent_profile_drift_errors(root))
 
     codex_cfg_path = root / ".codex" / "config.toml"
     if codex_cfg_path.exists():
