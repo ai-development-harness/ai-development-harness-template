@@ -1,5 +1,7 @@
 # Поддержка Harness
 
+Issue-specific verification reports, release qualification measurements и design history хранятся в [`maintainer-tools/docs/evidence`](https://github.com/ai-development-harness/maintainer-tools/tree/main/docs/evidence), а не в `.harness/docs/**`. В runtime docs остаются только действующие contracts; release notes ссылаются на issues, PR и commits без копирования отчётов в consumer-проекты.
+
 ## Lifecycle local operational state
 
 `.harness/local/**` не входит в Git, но это не означает «можно удалять всё».

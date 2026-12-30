@@ -31,7 +31,7 @@ report_directory = "planning/harness-updates"
 # Полностью Harness-owned paths. Updater заменяет их только если local content не расходится с BASE;
 # при local modification update блокируется вместо silent overwrite.
 # Core workflow skills перечислены поимённо: project/third-party skills рядом в `.agents/skills/<slug>/` не входят в update scope.
-# Пример: .harness/docs/**, `.agents/skills/run-step/**` и runtime adapter README.
+# Пример: явно перечисленные runtime `.harness/docs/*.md`, `.agents/skills/run-step/**` и runtime adapter README.
 harness_owned = [
   ".harness/harness-update-graph.json",
   ".harness/stress-tests.json",
@@ -101,16 +101,11 @@ harness_owned = [
   ".harness/docs/GITHUB_TEMPLATES.md",
   ".harness/docs/GIT_WORKFLOW.md",
   ".harness/docs/GLOSSARY.md",
-  ".harness/docs/HARDENING_TEST_BUDGET.md",
   ".harness/docs/HIGH_RIGOR.md",
   ".harness/docs/HIGH_RISK_FIX_VERIFICATION.md",
   ".harness/docs/INCREMENTAL_REVIEW.md",
   ".harness/docs/INCREMENTAL_VERIFICATION.md",
-  ".harness/docs/INITIALIZED_UPGRADE_QUALIFICATION.md",
   ".harness/docs/INTENT_RESUME.md",
-  ".harness/docs/ISSUE_382_VERIFICATION.md",
-  ".harness/docs/ISSUE_385_VERIFICATION.md",
-  ".harness/docs/ISSUE_387_VERIFICATION.md",
   ".harness/docs/LANGUAGE_POLICY.md",
   ".harness/docs/LOCAL_CLEANUP.md",
   ".harness/docs/MAINTENANCE.md",
@@ -125,7 +120,6 @@ harness_owned = [
   ".harness/docs/QUICK_CHANGES.md",
   ".harness/docs/README.md",
   ".harness/docs/REASONING_BOUNDARIES.md",
-  ".harness/docs/RELEASE_QUALIFICATION.md",
   ".harness/docs/REPORTING.md",
   ".harness/docs/REPOSITORY_LAYOUT.md",
   ".harness/docs/REQUIREMENTS_QUALITY.md",
@@ -145,7 +139,6 @@ harness_owned = [
   ".harness/docs/UPDATES.md",
   ".harness/docs/VALIDATORS.md",
   ".harness/docs/WORKFLOW.md",
-  ".harness/docs/evidence/**",
   "planning/harness-updates/README.md",
   ".harness/tools/**",
 ]
