@@ -114,7 +114,8 @@ def test_agent_profiles() -> None:
         root = make_profile_fixture(tmp)
         for relative in GENERATED_PATHS:
             path = root / relative
-            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+            payload = path.read_bytes().replace(b"\r\n", b"\n")
+            path.write_bytes(payload.replace(b"\n", b"\r\n"))
         before = {path: (root / path).read_bytes() for path in GENERATED_PATHS}
         checkout = run_profile_generator(root)
         assert checkout.returncode == 0, (checkout.stdout, checkout.stderr)
