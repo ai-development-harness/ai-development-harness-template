@@ -71,7 +71,7 @@ source cache для corrective STEP проверяется по pinned sha256; �
 
 ## Что относится к control plane Harness
 
-Основное правило: internal implementation и human-readable core documentation собраны под `.harness/**`, но сам namespace не является единой ownership class. `.harness/docs/**` и `.harness/tools/**` относятся к core, кроме exact `marker_merge` generated блока `AGENT-PROFILES` в `.harness/docs/AGENT_CONFIGURATION.md`; `.harness/manifest.yaml`, `.harness/git-policy.toml` и `.harness/agent-profiles.toml` являются shared, а `.harness/local/**` — local-only operational state.
+Основное правило: internal implementation и human-readable core documentation собраны под `.harness/**`, но сам namespace не является единой ownership class. `.harness/docs/**` и `.harness/tools/**` относятся к core, кроме `.harness/docs/AGENT_CONFIGURATION.md`, который отдельно относится к `marker_merge` для generated блока `AGENT-PROFILES`; `.harness/manifest.yaml`, `.harness/git-policy.toml` и `.harness/agent-profiles.toml` являются shared, а `.harness/local/**` — local-only operational state.
 
 Отдельно снаружи остаются integration surfaces, потому что их расположение определяется runtime/repository conventions:
 

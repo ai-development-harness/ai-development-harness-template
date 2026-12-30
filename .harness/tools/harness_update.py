@@ -535,16 +535,6 @@ def _matches(path: str, pattern: str) -> bool:
 
 def classify_ownership(path: str, ownership: dict[str, list[str]]) -> str | None:
     matches = [key for key in OWNERSHIP_CLASSES if any(_matches(path, pat) for pat in ownership[key])]
-    # Exact marker_merge — узкое исключение из owned glob для generated block,
-    # который customization обязана пережить update. Exact owned/shared collision
-    # остаётся ошибкой: исключение действует только над не-exact owned patterns.
-    if (
-        set(matches) <= {"harness_owned", "marker_merge"}
-        and "marker_merge" in matches
-        and path in ownership["marker_merge"]
-        and path not in ownership["harness_owned"]
-    ):
-        return "marker_merge"
     if len(matches) > 1:
         raise UpdateError("OWNERSHIP_OVERLAP", f"managed path matches multiple ownership classes: {path}: {matches}")
     return matches[0] if matches else None

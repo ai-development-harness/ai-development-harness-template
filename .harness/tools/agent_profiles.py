@@ -212,11 +212,11 @@ def _drift(root: Path, outputs: dict[Path, str]) -> list[str]:
             errors.append(f"generated agent profile missing: {relative}")
             continue
         try:
-            actual = path.read_bytes()
-        except OSError as exc:
+            actual = path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        except (OSError, UnicodeError) as exc:
             errors.append(f"generated agent profile unreadable: {relative}: {exc}")
             continue
-        if actual != expected.encode("utf-8"):
+        if actual != expected:
             errors.append(f"generated agent profile drift: {relative}")
     return errors
 

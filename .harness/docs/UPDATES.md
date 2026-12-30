@@ -80,7 +80,7 @@ Symlink/unsafe managed paths, binary managed merge, source/tag/lock drift,
 service configuration corruption и I/O failure остаются installation blockers.
 Это не проверки рабочих артефактов.
 
-Exact `marker_merge` path может быть узким исключением из non-exact `harness_owned` glob: generated block сохраняет customization, а остальная часть файла обновляется. Exact `harness_owned`/`shared` collision и пересечения нескольких классов в остальных случаях остаются `OWNERSHIP_OVERLAP`.
+`AGENT_CONFIGURATION.md` вынесен из `harness_owned` paths в exact `marker_merge`: generated block сохраняет customization, а остальная часть файла обновляется. Ownership classes не пересекаются, поэтому policy обрабатывается и предыдущим updater. Exact collisions и пересечения нескольких классов остаются `OWNERSHIP_OVERLAP`.
 
 ### Переход agent profiles с v0.16.2
 

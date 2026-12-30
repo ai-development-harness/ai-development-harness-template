@@ -112,6 +112,16 @@ def test_agent_profiles() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         root = make_profile_fixture(tmp)
+        for relative in GENERATED_PATHS:
+            path = root / relative
+            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        before = {path: (root / path).read_bytes() for path in GENERATED_PATHS}
+        checkout = run_profile_generator(root)
+        assert checkout.returncode == 0, (checkout.stdout, checkout.stderr)
+        assert before == {path: (root / path).read_bytes() for path in GENERATED_PATHS}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_profile_fixture(tmp)
         generated = run_profile_generator(root, check=False)
         assert generated.returncode == 0, (generated.stdout, generated.stderr)
         first = {path: (root / path).read_bytes() for path in GENERATED_PATHS}

@@ -75,7 +75,7 @@ Validator проверяет protocol/repository invariants, но **не зам�
 - schema и обязательные ключи `.harness/harness-policy.toml`;
 - tracked files через реальный Git index;
 - update graph и release metadata consistency;
-- cross-contract `required_files ↔ updater ownership`: каждый обязательный Harness file должен совпадать ровно с одним из `harness_owned | shared | marker_merge`; exact `marker_merge` может переопределять только non-exact `harness_owned` glob для сохранения generated customization;
+- cross-contract `required_files ↔ updater ownership`: каждый обязательный Harness file должен совпадать ровно с одним из `harness_owned | shared | marker_merge`; generated `AGENT_CONFIGURATION.md` вынесен из owned list в отдельный `marker_merge` без cross-class overlap;
 - обязательные protocol files, skills, agents и commands;
 - для каждого `required_skills` — соседний `UPSTREAM.md` с `Source: project-native`, чтобы core workflow не терял provenance;
 - active project document model;
@@ -1476,7 +1476,7 @@ python3 .harness/tools/reasoning-boundaries.py --check
 - schemaVersion, точный набор 12 ролей и обязательных полей;
 - unknown/missing/duplicate role, пустые и многострочные значения;
 - closed enums effort, permission, sandbox и verbosity;
-- byte parity всех 12 Codex TOML, 12 Claude frontmatter и generated tables;
+- content parity всех 12 Codex TOML, 12 Claude frontmatter и generated tables с учётом CRLF checkout;
 - совпадение Codex `developer_instructions` с canonical Claude body;
 - детерминированный UTF-8/LF output.
 
