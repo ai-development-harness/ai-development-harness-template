@@ -769,8 +769,10 @@ def _harness_owned_drift(
     source: GitSource,
     ref: str,
     ownership: dict[str, list[str]],
+    retired_paths: set[str] | None = None,
 ) -> tuple[list[str], int]:
     """Сравнить local harness_owned paths с immutable release ref."""
+    retired_paths = retired_paths or set()
     entries = source.list_entries(ref)
     tree = WorkingTree(root)
     tracked = tree.tracked()
@@ -781,6 +783,8 @@ def _harness_owned_drift(
 
     for path in sorted(concrete):
         if classify_ownership(path, ownership) != "harness_owned":
+            continue
+        if path in retired_paths:
             continue
         checked += 1
         base = source.read_bytes(ref, path) if path in entries else MISSING
@@ -824,6 +828,7 @@ def verify_current_release_state(
     root: Path,
     source: GitSource,
     lock: dict[str, Any],
+    retired_paths: set[str] | None = None,
 ) -> dict[str, Any]:
     """Доказать, что Harness-owned OURS соответствует immutable release из lock.
 
@@ -831,6 +836,8 @@ def verify_current_release_state(
     могут содержать разрешённые project modifications. Harness-owned слой
     обязан соответствовать BASE по Git text semantics: CRLF/LF checkout
     conversion не является drift, любое содержательное отличие — является.
+    Исключение — exact paths, для которых checked target plan уже доказал
+    retirement; их customized/missing state обрабатывает `_path_plan`.
     """
     current = lock["source"]["ref"]
     base_policy = _load_toml_text(
@@ -843,7 +850,7 @@ def verify_current_release_state(
             "INVALID_UPDATE_POLICY",
             f"{current} must classify {UPDATE_POLICY_PATH} as harness_owned",
         )
-    drift, checked = _harness_owned_drift(root, source, current, ownership)
+    drift, checked = _harness_owned_drift(root, source, current, ownership, retired_paths)
     if drift:
         raise UpdateError(
             "CURRENT_RELEASE_DRIFT",
@@ -884,6 +891,8 @@ def _path_plan(
     target_markers: list[str],
     handover: bytes | object = MISSING,
     handover_mode: int | None = None,
+    ours_mode: int | None = None,
+    base_mode: int | None = None,
 ) -> PathPlan:
     # Если immutable BASE файла не содержал, а target release впервые
     # приносит этот concrete path, существующий OURS является collision даже
@@ -895,8 +904,21 @@ def _path_plan(
 
     if target_class is None:
         if base_class == "harness_owned" and base is not MISSING:
-            if ours is not MISSING and not _managed_content_equal(ours, base):
-                raise UpdateError("LOCAL_HARNESS_MODIFICATION", f"locally modified retired Harness path: {path}")
+            if ours is MISSING:
+                return PathPlan(path, base_class, None, "preserve", None, None, "retired Harness path already absent")
+            modified = not _managed_content_equal(ours, base) or (
+                base_mode is not None and ours_mode is not None and base_mode != ours_mode
+            )
+            if modified:
+                return PathPlan(
+                    path,
+                    base_class,
+                    None,
+                    "preserve",
+                    None,
+                    None,
+                    "locally modified retired Harness path handed over to project",
+                )
             if handover is MISSING:
                 return PathPlan(path, base_class, None, "delete", None, None, "retired Harness path")
             # Path остаётся в target tree, но выходит из ownership: это
@@ -1049,13 +1071,15 @@ def analyze_hop(
             target_markers=blocks,
             handover=handover,
             handover_mode=target_mode,
+            ours_mode=tree.mode(path),
+            base_mode=base_mode,
         )
         plans.append(plan)
         if base_class is None and target_class is not None:
             introduced.append(path)
         if base_class is not None and target_class is None:
             retired.append(path)
-            if handover is not MISSING:
+            if handover is not MISSING or plan.detail == "locally modified retired Harness path handed over to project":
                 handed_over.append(path)
         if base_class is not None and target_class is not None and base_class != target_class:
             reclassified.append(path)
@@ -1128,6 +1152,31 @@ def _preflight_route(root: Path, route: list[Hop], source: GitSource) -> list[Ho
     return plans
 
 
+def _retirement_exceptions(plans: list[HopPlan]) -> set[str]:
+    """Только exact paths, которые первый checked hop выводит из ownership."""
+    return {
+        item.path
+        for plan in plans
+        for item in plan.paths
+        if item.base_class == "harness_owned" and item.target_class is None
+    }
+
+
+def _checked_route(
+    root: Path, route: list[Hop], source: GitSource, lock: dict[str, Any],
+) -> tuple[list[HopPlan], dict[str, Any]]:
+    try:
+        plans = _preflight_route(root, route, source)
+    except UpdateError as exc:
+        if exc.code == "LOCAL_HARNESS_MODIFICATION":
+            # Сохраняем прежний приоритет CURRENT_RELEASE_DRIFT для обычного
+            # modified Core path; retired customization до этого места не падает.
+            verify_current_release_state(root, source, lock)
+        raise
+    current = verify_current_release_state(root, source, lock, _retirement_exceptions(plans))
+    return plans, current
+
+
 def require_no_pending_journal(root: Path) -> None:
     try:
         journal = load_journal(root)
@@ -1153,9 +1202,8 @@ def check_update(root: Path, *, target: str | None = None, source_url: str | Non
         # Сначала resolve lock: legacy project без lock должен получить
         # LEGACY_ADOPTION_REQUIRED, а не общий CURRENT_HARNESS_INVALID.
         lock, route, _ = resolve_update(root, target, source)
-        current_state = verify_current_release_state(root, source, lock)
         resolved_target = target or (route[-1].target if route else lock["source"]["ref"])
-        plans = _preflight_route(root, route, source)
+        plans, current_state = _checked_route(root, route, source, lock)
         result = _plan_json(lock, resolved_target, plans)
         result["route"] = [lock["source"]["ref"]] + [hop.target for hop in route]
         result["checkedThrough"] = plans[-1].hop.target if plans else lock["source"]["ref"]
@@ -1377,10 +1425,10 @@ def apply_update(root: Path, *, target: str | None = None, source_url: str | Non
         lock, route, _ = resolve_update(root, target, source)
         initial = lock["source"]["ref"]
         resolved_target = target or (route[-1].target if route else initial)
-
         # Даже NO_UPDATE должен доказать, что lock действительно описывает
-        # текущий Harness-owned protocol layer.
-        current_state = verify_current_release_state(root, source, lock)
+        # текущий Harness-owned protocol layer. Target-owned retirement получает
+        # узкое исключение только после полного read-only plan.
+        preflight_plans, current_state = _checked_route(root, route, source, lock)
         if not route:
             aligned_templates: list[str] = []
             result: dict[str, Any] = {
@@ -1399,7 +1447,6 @@ def apply_update(root: Path, *, target: str | None = None, source_url: str | Non
             return result
 
         # One direct immutable plan, completely checked before any write.
-        preflight_plans = _preflight_route(root, route, source)
         applied: list[HopPlan] = []
         reports: list[str] = []
         for index, hop in enumerate(route):

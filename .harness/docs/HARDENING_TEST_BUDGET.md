@@ -1,4 +1,4 @@
-# Бюджет repository hardening self-test (#363)
+# Бюджет repository hardening self-test
 
 ## Исправление
 
@@ -42,11 +42,3 @@ python3 .harness/tools/run-self-tests-self-test.py
 python3 .harness/tools/self-test-fixture-self-test.py
 python3 .harness/tools/run-self-tests.py --timeout-seconds 120
 ```
-
-## Измерения
-
-Полный before/after набор и ограничения приведены в
-[`evidence/issue-363/README.md`](evidence/issue-363/README.md).
-Измерения — evidence конкретной среды, а не универсальная гарантия времени
-для любого runner. Прохождение supported Python 3.11/3.13 и downstream upgrade
-дополнительно подтверждается обязательной release qualification.

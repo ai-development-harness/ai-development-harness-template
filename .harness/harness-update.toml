@@ -31,7 +31,7 @@ report_directory = "planning/harness-updates"
 # Полностью Harness-owned paths. Updater заменяет их только если local content не расходится с BASE;
 # при local modification update блокируется вместо silent overwrite.
 # Core workflow skills перечислены поимённо: project/third-party skills рядом в `.agents/skills/<slug>/` не входят в update scope.
-# Пример: .harness/docs/**, `.agents/skills/run-step/**` и runtime adapter README.
+# Пример: явно перечисленные runtime `.harness/docs/*.md`, `.agents/skills/run-step/**` и runtime adapter README.
 harness_owned = [
   ".harness/harness-update-graph.json",
   ".harness/stress-tests.json",
@@ -108,9 +108,6 @@ harness_owned = [
   ".harness/docs/INCREMENTAL_VERIFICATION.md",
   ".harness/docs/INITIALIZED_UPGRADE_QUALIFICATION.md",
   ".harness/docs/INTENT_RESUME.md",
-  ".harness/docs/ISSUE_382_VERIFICATION.md",
-  ".harness/docs/ISSUE_385_VERIFICATION.md",
-  ".harness/docs/ISSUE_387_VERIFICATION.md",
   ".harness/docs/LANGUAGE_POLICY.md",
   ".harness/docs/LOCAL_CLEANUP.md",
   ".harness/docs/MAINTENANCE.md",
@@ -145,7 +142,6 @@ harness_owned = [
   ".harness/docs/UPDATES.md",
   ".harness/docs/VALIDATORS.md",
   ".harness/docs/WORKFLOW.md",
-  ".harness/docs/evidence/**",
   "planning/harness-updates/README.md",
   ".harness/tools/**",
 ]

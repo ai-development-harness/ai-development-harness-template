@@ -74,7 +74,9 @@ Release snapshot не содержит собственного source.commit: �
 Scope — union concrete managed paths immutable BASE/THEIRS и Git-tracked
 managed paths. Existing unknown path, впервые захватываемый target, даёт
 `NEW_MANAGED_PATH_COLLISION`. Смена ownership при modified OURS даёт
-`OWNERSHIP_CLASS_CHANGE`. Retired managed paths удаляются; оставленный target
+`OWNERSHIP_CLASS_CHANGE`. Retired managed paths удаляются только при совпадении
+local bytes/mode с BASE; customized или mode-changed path сохраняется и попадает
+в `handedOver`, уже отсутствующий path не создаёт ложный blocker. Оставленный target
 файл, вышедший из ownership, передаётся проекту и отражается в `handedOver`.
 Symlink/unsafe managed paths, binary managed merge, source/tag/lock drift,
 service configuration corruption и I/O failure остаются installation blockers.
