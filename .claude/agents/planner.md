@@ -1,6 +1,6 @@
 ---
 name: planner
-description: Prepare implementation plans for STEP tasks by tracing requirements, ADR, code, dependencies and verification.
+description: "Prepare implementation plans for STEP tasks by tracing requirements, ADR, code, dependencies and verification."
 model: opus
 effort: max
 permissionMode: plan

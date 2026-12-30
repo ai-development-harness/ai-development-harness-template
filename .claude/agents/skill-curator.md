@@ -1,6 +1,6 @@
 ---
 name: skill-curator
-description: Search, inspect, safely install, and create repository skills while preserving provenance and routing.
+description: "Search, inspect, safely install, and create repository skills while preserving provenance and routing."
 model: opus
 effort: medium
 permissionMode: default

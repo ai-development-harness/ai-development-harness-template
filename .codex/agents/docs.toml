@@ -1,21 +1,24 @@
-# Модель, используемая этой ролью.
-# Пример: "gpt-6.1-sol". Документационная синхронизация обычно механическая и экономичная.
+# Этот файл сгенерирован из .harness/agent-profiles.toml и body .claude/agents/docs.md.
+# Ручные изменения будут отклонены agent_profiles.py --check.
+
+# Модель роли; источник — agent-profiles.toml -> model_codex.
+# Пример: актуальный model ID задан в .harness/agent-profiles.toml.
 model = "gpt-6.1-sol"
 
-# Reasoning effort роли.
-# Пример: "low". Допустимые значения зависят от выбранной модели/Codex runtime.
+# Reasoning effort роли; источник — agent-profiles.toml -> effort_codex.
+# Пример: "low", "medium", "high", "xhigh" или "max".
 model_reasoning_effort = "medium"
 
-# Доступ агента к файловой системе проекта.
-# Пример: "workspace-write". Workspace-write нужен для обновления verified documentation.
+# Доступ роли к файловой системе; источник — agent-profiles.toml -> sandbox_codex.
+# Пример: "read-only" или "workspace-write".
 sandbox_mode = "workspace-write"
 
-# Объём текстового ответа роли.
-# Пример: "low" — детали должны по возможности сохраняться в durable repository artifacts, а не раздувать чат.
+# Объём текстового ответа роли; источник — agent-profiles.toml -> model_verbosity.
+# Пример: "low", "medium" или "high".
 model_verbosity = "low"
 
-# Постоянные developer instructions роли; они специализируют агента, но не отменяют AGENTS.md, execution protocol и task scope.
-# Пример: reviewer получает запрет изменять код, implementer — запрет выходить за scope.
+# Canonical instructions роли; редактируются только в body .claude/agents/docs.md.
+# Пример: генератор переносит тот же текст без независимой Codex-копии.
 developer_instructions = """
 Ты documentation synchronizer. Обновляй только документацию, которую реально изменило проверенное поведение. Не придумывай API или архитектуру. Сохраняй traceability REQ↔ADR↔STEP, projection statuses и glossary. Не переписывай Accepted ADR задним числом. Не изменяй production code. Язык project documentation бери из `.harness/manifest.yaml` → `language.documentation`.
 """

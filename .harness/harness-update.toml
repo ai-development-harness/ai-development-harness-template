@@ -95,6 +95,7 @@ shared = [
   ".gitignore",
   ".gitmessage",
   ".harness/git-policy.toml",
+  ".harness/agent-profiles.toml",
   ".harness/manifest.yaml",
   "AGENTS.local.example.md",
   "PROJECT_BRIEF.example.md",
@@ -105,6 +106,7 @@ shared = [
 marker_merge = [
   "AGENTS.md",
   "README.md",
+  ".harness/docs/AGENT_CONFIGURATION.md",
 ]
 
 [markers."AGENTS.md"]
@@ -116,3 +118,8 @@ blocks = ["PROJECT-CONTEXT", "SKILL-ROUTING"]
 # Имена generated blocks, которые всегда принадлежат конкретному проекту и сохраняются при update.
 # Пример: PROJECT.
 blocks = ["PROJECT"]
+
+[markers.".harness/docs/AGENT_CONFIGURATION.md"]
+# Generated таблица профилей сохраняет customization из shared agent-profiles.toml при обновлении остальной документации.
+# Пример: AGENT-PROFILES ограничен markers START/END и восстанавливается генератором после update.
+blocks = ["AGENT-PROFILES"]

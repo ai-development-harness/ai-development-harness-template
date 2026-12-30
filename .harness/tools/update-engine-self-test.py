@@ -344,6 +344,29 @@ def agents_text(project_body: str, *, badges: bool) -> str:
     return f"# Agents\n\n<!-- PROJECT:START -->{project_body}<!-- PROJECT:END -->\n{extra}"
 
 
+def test_generated_marker_overrides_owned_glob(tmp: Path) -> None:
+    """Exact marker_merge сохраняет generated custom block внутри owned glob."""
+    run(SOURCE_ROOT, sys.executable, ".harness/tools/update-artifact-canary.py", "--help")
+    configured = policy(
+        harness_owned=["docs/**"],
+        markers={"docs/config.md": ["AGENT-PROFILES"]},
+    )
+    base_doc = "# Config\n\n<!-- AGENT-PROFILES:START -->\ndefault\n<!-- AGENT-PROFILES:END -->\n"
+    target_doc = "# Config v2\n\n<!-- AGENT-PROFILES:START -->\ntarget default\n<!-- AGENT-PROFILES:END -->\n"
+    custom_doc = "# Config\n\n<!-- AGENT-PROFILES:START -->\ncustom profile\n<!-- AGENT-PROFILES:END -->\n"
+    source, project = synthetic_pair(
+        tmp,
+        base={".harness/harness-update.toml": configured, "docs/config.md": base_doc},
+        target={".harness/harness-update.toml": configured, "docs/config.md": target_doc},
+        project_overrides={"docs/config.md": custom_doc},
+    )
+    result = apply_update(project, source_url=str(source))
+    assert result["status"] == "UPDATED", result
+    text = (project / "docs/config.md").read_text()
+    assert "# Config v2" in text and "custom profile" in text, text
+    assert "target default" not in text, text
+
+
 def test_new_marker_block(tmp: Path) -> None:
     """#100: новый marker block берётся из target, local blocks сохраняются."""
     source, project = synthetic_pair(
@@ -1153,6 +1176,7 @@ CASES = [
     test_handover_keeps_file,
     test_project_only_shared_paths,
     test_shared_target_modes_and_rollback,
+    test_generated_marker_overrides_owned_glob,
     test_new_marker_block,
     test_validator_failure_rolls_back_everything,
     test_target_code_runs_inside_journal,

@@ -15,7 +15,7 @@ import sys
 import time
 
 GROUPS = {
-    "update": ("harness-config", "document-contract", "update-engine"),
+    "update": ("harness-config", "document-contract", "update-engine", "runtime-adapter-contract"),
     "resume": ("step-next", "portable-handoff", "portable-resume", "portable-resume-matrix"),
     # Бывшая execution-группа превышала 15 минут ещё до шестого теста (#389).
     # Дорогие lifecycle suites получают отдельные runners; каждый из прежних
@@ -31,8 +31,8 @@ GROUPS = {
 
 def validate_groups() -> None:
     names = [name for group in GROUPS.values() for name in group]
-    if len(names) != 18 or len(set(names)) != len(names):
-        raise ValueError("Windows-набор должен содержать 18 различных self-tests")
+    if len(names) != 19 or len(set(names)) != len(names):
+        raise ValueError("Windows-набор должен содержать 19 различных self-tests")
 
 
 def finalize(needs: dict) -> bool:

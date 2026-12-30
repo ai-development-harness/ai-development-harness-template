@@ -21,7 +21,7 @@ import tempfile
 from harness_config import (task_directory, review_directory, requirements_directory,
                             adr_directory, architecture_path, status_path, update_report_directory,
                             load_update_policy)
-from harness_update import _ownership, _classify
+from harness_update import _ownership, classify_ownership
 from document_contract import markdown_headings
 from planning_contract import architecture_refs, read_task, planning_context_basis, _heading_slug
 
@@ -54,7 +54,7 @@ def snapshot(root: Path, policies: list[dict]) -> dict:
             path = Path(directory) / name
             rel = path.relative_to(root).as_posix()
             if (rel.startswith(('.harness/local/', reports)) or rel == '.harness/harness.lock.json'
-                    or any(_classify(rel, policy) for policy in policies)):
+                    or any(classify_ownership(rel, policy) for policy in policies)):
                 continue
             data = os.readlink(path).encode() if path.is_symlink() else path.read_bytes()
             result[rel] = [hashlib.sha256(data).hexdigest(), stat.S_IMODE(path.lstat().st_mode)]
@@ -190,7 +190,7 @@ def qualify(baseline: Path, mirror: Path, target: str) -> dict:
                 # #352: настоящий tracked shared path, отсутствующий в BASE и
                 # TARGET. Отдельный snapshot нужен: общий исключает shared.
                 rel = shared_path.relative_to(work).as_posix()
-                assert all(_classify(rel, policy) == 'shared' for policy in policies), rel
+                assert all(classify_ownership(rel, policy) == 'shared' for policy in policies), rel
                 for ref in (run(['git', 'rev-parse', 'HEAD'], work), target):
                     repository = work if ref != target else mirror
                     entry = run(['git', '-C', str(repository), 'ls-tree', ref, '--', rel], work)

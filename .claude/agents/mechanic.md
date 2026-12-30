@@ -1,6 +1,6 @@
 ---
 name: mechanic
-description: Perform simple mechanical repository edits such as renames, boilerplate, formatting-adjacent changes and small docs updates.
+description: "Perform simple mechanical repository edits such as renames, boilerplate, formatting-adjacent changes and small docs updates."
 model: opus
 effort: medium
 permissionMode: default

@@ -64,7 +64,8 @@ Release snapshot не содержит собственного source.commit: �
   `CURRENT_RELEASE_DRIFT`; неизвестные ignored files не захватываются glob-ом.
 - `shared`: deterministic 3-way merge сохраняет настройки проекта; конфликт
   требует разрешения, без silent overwrite.
-- `marker_merge`: сохраняет project-owned blocks README/AGENTS; отсутствующий
+- `marker_merge`: сохраняет project-owned blocks README/AGENTS и generated
+  `AGENT-PROFILES` таблицу agent configuration; отсутствующий
   ожидаемый block даёт `MARKER_DRIFT`.
 - Project-owned/unknown: не меняются, не валидируются, не включаются в scope.
   Core skills перечислены поимённо; соседние project/third-party skills
@@ -78,6 +79,20 @@ managed paths. Existing unknown path, впервые захватываемый 
 Symlink/unsafe managed paths, binary managed merge, source/tag/lock drift,
 service configuration corruption и I/O failure остаются installation blockers.
 Это не проверки рабочих артефактов.
+
+Exact `marker_merge` path может быть узким исключением из non-exact `harness_owned` glob: generated block сохраняет customization, а остальная часть файла обновляется. Exact `harness_owned`/`shared` collision и пересечения нескольких классов в остальных случаях остаются `OWNERSHIP_OVERLAP`.
+
+### Переход agent profiles с v0.16.2
+
+Чистый `v0.16.2` получает `.harness/agent-profiles.toml` автоматически. Если до обновления пользователь менял shared `.codex/agents/*.toml` или Claude frontmatter, поддерживаемый путь требует подготовки:
+
+1. Сохранить diff и custom model/effort/permission/sandbox/verbosity вне управляемых файлов.
+2. Вернуть role configs к точному содержимому pinned `v0.16.2`, чтобы shared merge не смешивал старую customization с новым generated форматом.
+3. Выполнить UPDATE CHECK/APPLY.
+4. Перенести сохранённые значения в `.harness/agent-profiles.toml`; semantic instructions при необходимости восстановить в Claude body.
+5. Запустить `python3 .harness/tools/agent_profiles.py` и затем `--check`.
+
+Без подготовки возможен `MERGE_CONFLICT`. Если source уже установлен, а старые custom adapters сохранились merge-ом, генератор до переноса значений в source покажет drift: не перезаписывай их target defaults. Такой результат обязан быть исправлен миграцией в source, а не удалением customization.
 
 Топология source/lock/report policy не меняется неявно:
 `UPDATE_POLICY_TOPOLOGY_CHANGE` требует отдельной поддержки engine. Git index,

@@ -1,6 +1,6 @@
 ---
 name: docs
-description: Synchronize project documentation and projections with verified implementation evidence.
+description: "Synchronize project documentation and projections with verified implementation evidence."
 model: opus
 effort: medium
 permissionMode: default

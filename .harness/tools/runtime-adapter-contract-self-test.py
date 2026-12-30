@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+import json
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / ".harness/tools"
@@ -20,6 +25,155 @@ from runtime_adapter_contract import (
     plan_session_entry,
     validate_contract,
 )
+from document_contract import split_frontmatter
+
+PROFILE_GENERATOR = TOOLS / "agent_profiles.py"
+PROFILE_SOURCE = ROOT / ".harness/agent-profiles.toml"
+GENERATED_PATHS = (
+    Path(".harness/docs/AGENT_CONFIGURATION.md"),
+    *(Path(".codex/agents") / f"{role}.toml" for role in (
+        "initializer", "architect", "planner", "implementer", "reviewer",
+        "security-reviewer", "test-reviewer", "docs", "mechanic",
+        "skill-curator", "git-operator", "harness-updater",
+    )),
+    *(Path(".claude/agents") / f"{role}.md" for role in (
+        "initializer", "architect", "planner", "implementer", "reviewer",
+        "security-reviewer", "test-reviewer", "docs", "mechanic",
+        "skill-curator", "git-operator", "harness-updater",
+    )),
+)
+
+
+def run_profile_generator(root: Path, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    args = [sys.executable, str(PROFILE_GENERATOR), "--root", str(root)]
+    if check:
+        args.append("--check")
+    return subprocess.run(args, text=True, capture_output=True)
+
+
+def make_profile_fixture(tmp: str) -> Path:
+    root = Path(tmp)
+    (root / ".harness/tools").mkdir(parents=True)
+    (root / ".harness/docs").mkdir(parents=True)
+    shutil.copy2(ROOT / ".harness/harness-policy.toml", root / ".harness/harness-policy.toml")
+    shutil.copy2(PROFILE_SOURCE, root / ".harness/agent-profiles.toml")
+    shutil.copy2(ROOT / ".harness/docs/AGENT_CONFIGURATION.md", root / ".harness/docs/AGENT_CONFIGURATION.md")
+    shutil.copytree(ROOT / ".codex/agents", root / ".codex/agents")
+    shutil.copytree(ROOT / ".claude/agents", root / ".claude/agents")
+    return root
+
+
+def assert_profile_drift(relative: str, old: str, new: str) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_profile_fixture(tmp)
+        target = root / relative
+        before = target.read_bytes()
+        assert old in before.decode("utf-8"), relative
+        target.write_bytes(before.replace(old.encode("utf-8"), new.encode("utf-8"), 1))
+        mutated = target.read_bytes()
+        result = run_profile_generator(root)
+        assert result.returncode != 0, (relative, result.stdout, result.stderr)
+        assert target.read_bytes() == mutated, f"--check changed {relative}"
+
+
+def set_profile_value(root: Path, role: str, field: str, value: str) -> None:
+    path = root / ".harness/agent-profiles.toml"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    prefix = role + " = {"
+    index = next(i for i, line in enumerate(lines) if line.startswith(prefix))
+    pattern = rf'\b{re.escape(field)} = "(?:\\.|[^"\\])*"'
+    replacement = field + " = " + json.dumps(value, ensure_ascii=False)
+    updated, count = re.subn(pattern, lambda _match: replacement, lines[index], count=1)
+    assert count == 1, (role, field)
+    lines[index] = updated
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+def test_agent_profiles() -> None:
+    assert PROFILE_GENERATOR.is_file(), "agent profiles generator is missing"
+    assert PROFILE_SOURCE.is_file(), "agent profiles source is missing"
+    baseline = run_profile_generator(ROOT)
+    assert baseline.returncode == 0, (baseline.stdout, baseline.stderr)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_profile_fixture(tmp)
+        description = 'Role: review #123 "quoted" \\ path — проверка'
+        model = 'custom:model#1"\\ü'
+        set_profile_value(root, "planner", "description", description)
+        set_profile_value(root, "planner", "model_claude", model)
+        generated = run_profile_generator(root, check=False)
+        assert generated.returncode == 0, (generated.stdout, generated.stderr)
+        frontmatter, _body = split_frontmatter(
+            (root / ".claude/agents/planner.md").read_text(encoding="utf-8")
+        )
+        assert frontmatter["description"] == description, frontmatter
+        assert frontmatter["model"] == model, frontmatter
+        assert run_profile_generator(root).returncode == 0
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_profile_fixture(tmp)
+        generated = run_profile_generator(root, check=False)
+        assert generated.returncode == 0, (generated.stdout, generated.stderr)
+        first = {path: (root / path).read_bytes() for path in GENERATED_PATHS}
+        repeated = run_profile_generator(root, check=False)
+        assert repeated.returncode == 0, (repeated.stdout, repeated.stderr)
+        second = {path: (root / path).read_bytes() for path in GENERATED_PATHS}
+        assert first == second, "generation is not byte-identical"
+        for path, payload in first.items():
+            assert b"\r\n" not in payload, f"CRLF generated in {path}"
+            payload.decode("utf-8")
+        check = run_profile_generator(root)
+        assert check.returncode == 0, (check.stdout, check.stderr)
+
+    assert_profile_drift(".codex/agents/planner.toml", 'model = "gpt-6-astra"', 'model = "manual-drift"')
+    assert_profile_drift(".codex/agents/planner.toml", 'model_reasoning_effort = "max"', 'model_reasoning_effort = "medium"')
+    assert_profile_drift(".claude/agents/planner.md", "model: opus", "model: manual-drift")
+    assert_profile_drift(".claude/agents/planner.md", "permissionMode: plan", "permissionMode: default")
+    assert_profile_drift(".harness/docs/AGENT_CONFIGURATION.md", "| planner |", "| planner drift |")
+    assert_profile_drift(
+        ".harness/agent-profiles.toml",
+        'model_codex = "gpt-6-astra", effort_codex = "max", sandbox_codex = "read-only"',
+        'model_codex = "gpt-6-astra", effort_codex = "impossible", sandbox_codex = "read-only"',
+    )
+    assert_profile_drift(
+        ".harness/agent-profiles.toml",
+        'model_claude = "opus", effort_claude = "medium", permission_claude = "plan"',
+        'model_claude = "opus", effort_claude = "medium", permission_claude = "impossible"',
+    )
+    assert_profile_drift(".harness/agent-profiles.toml", 'sandbox_codex = "read-only"', 'sandbox_codex = "impossible"')
+    assert_profile_drift(
+        ".harness/agent-profiles.toml",
+        'sandbox_codex = "read-only", model_verbosity = "low"',
+        'sandbox_codex = "read-only", model_verbosity = "impossible"',
+    )
+    assert_profile_drift(".harness/agent-profiles.toml", "planner = {", "missing_planner = {")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_profile_fixture(tmp)
+        doc = root / ".harness/docs/AGENT_CONFIGURATION.md"
+        original = doc.read_bytes()
+        text = original.decode("utf-8")
+        text = text.replace("<!-- AGENT-PROFILES:START -->", "<!-- TEMP -->", 1)
+        text = text.replace("<!-- AGENT-PROFILES:END -->", "<!-- AGENT-PROFILES:START -->", 1)
+        text = text.replace("<!-- TEMP -->", "<!-- AGENT-PROFILES:END -->", 1)
+        doc.write_text(text, encoding="utf-8", newline="\n")
+        mutated = doc.read_bytes()
+        result = run_profile_generator(root)
+        assert result.returncode != 0
+        assert "Traceback" not in result.stderr, result.stderr
+        assert doc.read_bytes() == mutated
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_profile_fixture(tmp)
+        source = root / ".harness/agent-profiles.toml"
+        source.write_text(source.read_text(encoding="utf-8") + '\nunknown = {}\n', encoding="utf-8", newline="\n")
+        assert run_profile_generator(root).returncode != 0
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_profile_fixture(tmp)
+        source = root / ".harness/agent-profiles.toml"
+        source.write_text(source.read_text(encoding="utf-8") + '\nplanner = {}\n', encoding="utf-8", newline="\n")
+        assert run_profile_generator(root).returncode != 0
 
 
 def main() -> int:
@@ -166,6 +320,8 @@ def main() -> int:
     assert any(
         "crossRuntimeCommands" in error for error in validate_contract(changed)
     )
+
+    test_agent_profiles()
 
     print("RUNTIME ADAPTER CONTRACT SELF-TEST: PASS")
     return 0

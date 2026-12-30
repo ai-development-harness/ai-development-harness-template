@@ -75,7 +75,7 @@ Validator проверяет protocol/repository invariants, но **не зам�
 - schema и обязательные ключи `.harness/harness-policy.toml`;
 - tracked files через реальный Git index;
 - update graph и release metadata consistency;
-- cross-contract `required_files ↔ updater ownership`: каждый обязательный Harness file должен совпадать ровно с одним из `harness_owned | shared | marker_merge`;
+- cross-contract `required_files ↔ updater ownership`: каждый обязательный Harness file должен совпадать ровно с одним из `harness_owned | shared | marker_merge`; exact `marker_merge` может переопределять только non-exact `harness_owned` glob для сохранения generated customization;
 - обязательные protocol files, skills, agents и commands;
 - для каждого `required_skills` — соседний `UPSTREAM.md` с `Source: project-native`, чтобы core workflow не терял provenance;
 - active project document model;
@@ -1453,7 +1453,66 @@ python3 .harness/tools/reasoning-boundaries.py --check
 
 ---
 
-# 18. Self-tests валидаторов
+# 18. Agent profiles generator
+
+## Файл / Файлы
+
+- `.harness/agent-profiles.toml` — единственный source model/effort/permission/sandbox;
+- `.harness/tools/agent_profiles.py` — schema validator, generator и read-only parity gate;
+- `.claude/agents/*.md` — generated frontmatter и canonical semantic instructions в body;
+- `.codex/agents/*.toml` — generated adapter config;
+- `.harness/docs/AGENT_CONFIGURATION.md` — generated tables между `AGENT-PROFILES` markers.
+
+## Роль
+
+Исключить независимое редактирование model/effort/permission/sandbox в адаптерах и документации. Набор ролей берётся из `harness-policy.toml → required_agents`, а не дублируется в generator.
+
+## Когда использовать
+
+После изменения `agent-profiles.toml` или semantic instructions в Claude body; отдельно в CI и внутри общего `validate.py` для обнаружения drift.
+
+## Что проверяет
+
+- schemaVersion, точный набор 12 ролей и обязательных полей;
+- unknown/missing/duplicate role, пустые и многострочные значения;
+- closed enums effort, permission, sandbox и verbosity;
+- byte parity всех 12 Codex TOML, 12 Claude frontmatter и generated tables;
+- совпадение Codex `developer_instructions` с canonical Claude body;
+- детерминированный UTF-8/LF output.
+
+## CLI
+
+```bash
+python3 .harness/tools/agent_profiles.py [--root <repository>] [--check]
+```
+
+### Аргументы
+
+- `--root` — repository root; по умолчанию определяется от расположения script;
+- `--check` — ничего не записывает, возвращает non-zero при любом schema error или diff.
+
+Без `--check` все outputs сначала валидируются и формируются в памяти, затем изменённые файлы записываются. Повторная генерация обязана быть byte-identical.
+
+## Exit codes
+
+- `0` — запись завершена или parity PASS;
+- `1` — deterministic schema/validation/drift error;
+- `2` — чтение или запись недоступны.
+
+## Примеры
+
+```bash
+python3 .harness/tools/agent_profiles.py
+python3 .harness/tools/agent_profiles.py --check
+```
+
+## Внутренние зависимости / Граница ответственности
+
+Использует только Python stdlib. Генератор не выбирает модельную стратегию и не запускает AI runtime. `validate.py` вызывает тот же `agent_profile_drift_errors()` без subprocess; negative regression cases находятся в `runtime-adapter-contract-self-test.py`.
+
+---
+
+# 19. Self-tests валидаторов
 
 Self-tests проверяют implementation самих gates на synthetic repositories/fixtures. Канонический entry point:
 
@@ -1471,7 +1530,7 @@ Runner продолжает suite после отдельного failure и в 
 
 ---
 
-# 19. Рекомендуемые последовательности
+# 20. Рекомендуемые последовательности
 
 ## Перед commit
 
