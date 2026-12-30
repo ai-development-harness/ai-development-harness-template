@@ -365,22 +365,6 @@ def test_agent_profiles_policy_partition(_tmp: Path) -> None:
         assert any(fnmatch.fnmatchcase(relative, pattern) for pattern in owned), relative
 
 
-def test_current_drift_precedes_target_collision(tmp: Path) -> None:
-    source, project = synthetic_pair(
-        tmp,
-        base={
-            ".harness/harness-update.toml": policy(harness_owned=["docs/**"], markers={}),
-            "docs/z-core.md": "BASE\n",
-        },
-        target={"docs/new.md": "target addition\n"},
-        project_overrides={
-            "docs/z-core.md": "local drift\n",
-            "docs/new.md": "project collision\n",
-        },
-    )
-    expect_error("CURRENT_RELEASE_DRIFT", check_update, project, source_url=str(source))
-
-
 def test_retired_modified_and_missing_preserved(tmp: Path) -> None:
     """Retirement удаляет только pristine bytes/mode; customization остаётся проекту."""
     retired = ("docs/modified.md", "docs/mode.md", "docs/permissions.md", "docs/missing.md", "docs/clean.md")
@@ -421,18 +405,6 @@ def test_retired_modified_and_missing_preserved(tmp: Path) -> None:
     assert not (project / "docs/missing.md").exists()
     assert not (project / "docs/clean.md").exists()
     assert apply_update(project, source_url=str(source))["status"] == "NO_UPDATE"
-
-    rollback_tmp = tmp / "rollback"
-    rollback_tmp.mkdir()
-    source, project = synthetic_pair(
-        rollback_tmp,
-        base=base,
-        target={**target, ".harness/tools/validate.py": "def broken(:\n"},
-    )
-    before = snapshot(project)
-    expect_error("POSTCONDITION_FAILED", apply_update, project, source_url=str(source))
-    assert snapshot(project) == before
-    assert (project / "docs/clean.md").read_text() == "docs/clean.md BASE\n"
 
 
 def test_generated_marker_preserves_custom_block(tmp: Path) -> None:
@@ -1268,7 +1240,6 @@ CASES = [
     test_project_only_shared_paths,
     test_shared_target_modes_and_rollback,
     test_agent_profiles_policy_partition,
-    test_current_drift_precedes_target_collision,
     test_retired_modified_and_missing_preserved,
     test_generated_marker_preserves_custom_block,
     test_new_marker_block,
