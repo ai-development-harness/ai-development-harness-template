@@ -41,7 +41,7 @@ python3 .harness/tools/release-qualification.py \
 
 Один executable используется для `current`, `minimum` и `windows` lanes. External release workflow выбирает runner/Python и вызывает этот же entrypoint; core gate list не копируется в maintainer workflow.
 
-PASS Harness Integrity не означает PASS Release Qualification. Release-level result дополнительно собирает downstream upgrade/canary, stress и exact-SHA publish evidence. Подробно: [`RELEASE_QUALIFICATION.md`](RELEASE_QUALIFICATION.md).
+PASS Harness Integrity не означает PASS Release Qualification. Release-level result дополнительно собирает downstream upgrade/canary, stress и exact-SHA publish evidence. Maintainer contract: [`RELEASE_QUALIFICATION.md`](https://github.com/ai-development-harness/maintainer-tools/blob/main/docs/RELEASE_QUALIFICATION.md).
 
 GitHub Actions official actions pinned по immutable commit SHA, соответствующим используемому major tag. Harness Integrity запускается для Pull Request в `main`; push-проверка также выполняется только для `main`. Workflow concurrency группируется по номеру Pull Request или ref: новый commit в Pull Request отменяет его устаревший run, а проверки push в `main` не отменяются — каждый merge commit проверяется до конца.
 

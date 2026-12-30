@@ -24,6 +24,7 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -385,6 +386,15 @@ class WorkingTree:
         if not target.exists() or target.is_symlink() or not target.is_file():
             return None
         return 0o755 if target.stat().st_mode & 0o111 else 0o644
+
+    def retirement_mode(self, path: str) -> int | None:
+        """Полные POSIX permissions для delete-only-if-pristine postcondition."""
+        target = self._path(path)
+        if not target.exists() or target.is_symlink() or not target.is_file():
+            return None
+        if os.name == "posix":
+            return stat.S_IMODE(target.lstat().st_mode)
+        return self.mode(path)
 
     def tracks_filemode(self) -> bool:
         """Учитывает ли текущий Git filesystem executable-bit как diff."""
@@ -1071,7 +1081,7 @@ def analyze_hop(
             target_markers=blocks,
             handover=handover,
             handover_mode=target_mode,
-            ours_mode=tree.mode(path),
+            ours_mode=tree.retirement_mode(path),
             base_mode=base_mode,
         )
         plans.append(plan)
@@ -1167,11 +1177,10 @@ def _checked_route(
 ) -> tuple[list[HopPlan], dict[str, Any]]:
     try:
         plans = _preflight_route(root, route, source)
-    except UpdateError as exc:
-        if exc.code == "LOCAL_HARNESS_MODIFICATION":
-            # Сохраняем прежний приоритет CURRENT_RELEASE_DRIFT для обычного
-            # modified Core path; retired customization до этого места не падает.
-            verify_current_release_state(root, source, lock)
+    except UpdateError:
+        # Сохраняем прежний приоритет CURRENT_RELEASE_DRIFT для любого
+        # non-retired current drift, независимо от следующей target ошибки.
+        verify_current_release_state(root, source, lock)
         raise
     current = verify_current_release_state(root, source, lock, _retirement_exceptions(plans))
     return plans, current

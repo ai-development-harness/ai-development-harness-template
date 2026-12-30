@@ -53,6 +53,8 @@ def write(root: Path, path: str, text: str) -> None:
     target = root / path
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8", newline="\n")
+    if os.name == "posix":
+        target.chmod(0o644)
 
 
 def git_init(root: Path) -> None:
@@ -363,9 +365,25 @@ def test_agent_profiles_policy_partition(_tmp: Path) -> None:
         assert any(fnmatch.fnmatchcase(relative, pattern) for pattern in owned), relative
 
 
+def test_current_drift_precedes_target_collision(tmp: Path) -> None:
+    source, project = synthetic_pair(
+        tmp,
+        base={
+            ".harness/harness-update.toml": policy(harness_owned=["docs/**"], markers={}),
+            "docs/z-core.md": "BASE\n",
+        },
+        target={"docs/new.md": "target addition\n"},
+        project_overrides={
+            "docs/z-core.md": "local drift\n",
+            "docs/new.md": "project collision\n",
+        },
+    )
+    expect_error("CURRENT_RELEASE_DRIFT", check_update, project, source_url=str(source))
+
+
 def test_retired_modified_and_missing_preserved(tmp: Path) -> None:
     """Retirement удаляет только pristine bytes/mode; customization остаётся проекту."""
-    retired = ("docs/modified.md", "docs/mode.md", "docs/missing.md", "docs/clean.md")
+    retired = ("docs/modified.md", "docs/mode.md", "docs/permissions.md", "docs/missing.md", "docs/clean.md")
     base = {
         ".harness/harness-update.toml": policy(harness_owned=["docs/**"], markers={}),
         **{path: path + " BASE\n" for path in retired},
@@ -383,7 +401,11 @@ def test_retired_modified_and_missing_preserved(tmp: Path) -> None:
     (project / "docs/missing.md").unlink()
     if os.name == "posix":
         (project / "docs/mode.md").chmod(0o755)
-    expected_handover = sorted(["docs/modified.md"] + (["docs/mode.md"] if os.name == "posix" else []))
+        (project / "docs/permissions.md").chmod(0o600)
+    expected_handover = sorted(
+        ["docs/modified.md"]
+        + (["docs/mode.md", "docs/permissions.md"] if os.name == "posix" else [])
+    )
     checked = check_update(project, source_url=str(source))
     assert checked["status"] == "PASS", checked
     assert checked["hops"][0]["handedOver"] == expected_handover, checked
@@ -392,8 +414,10 @@ def test_retired_modified_and_missing_preserved(tmp: Path) -> None:
     assert (project / "docs/modified.md").read_text() == "user customization\n"
     if os.name == "posix":
         assert (project / "docs/mode.md").stat().st_mode & 0o777 == 0o755
+        assert (project / "docs/permissions.md").stat().st_mode & 0o777 == 0o600
     else:
         assert not (project / "docs/mode.md").exists()
+        assert not (project / "docs/permissions.md").exists()
     assert not (project / "docs/missing.md").exists()
     assert not (project / "docs/clean.md").exists()
     assert apply_update(project, source_url=str(source))["status"] == "NO_UPDATE"
@@ -1244,6 +1268,7 @@ CASES = [
     test_project_only_shared_paths,
     test_shared_target_modes_and_rollback,
     test_agent_profiles_policy_partition,
+    test_current_drift_precedes_target_collision,
     test_retired_modified_and_missing_preserved,
     test_generated_marker_preserves_custom_block,
     test_new_marker_block,
