@@ -54,7 +54,7 @@ Generated blocks `PROJECT-CONTEXT` и `SKILL-ROUTING` являются project-o
 
 Token count зависит от модели и tokenizer. Core CI не должен зависеть от внешнего tokenizer package или конкретного runtime. Поэтому hard gate использует число Unicode characters как стабильную dependency-free метрику.
 
-Это не попытка точно предсказать счёт за API. Метрика нужна для другого invariant: always-on Harness context не должен незаметно расти.
+Это не попытка точно предсказать счёт за API. Метрика нужна для других invariants: always-on Harness context не должен незаметно расти, а phase-specific skills и reference handoffs должны оставаться в отдельных заданных границах.
 
 Baseline после progressive-disclosure refactor:
 
@@ -65,7 +65,23 @@ Baseline после progressive-disclosure refactor:
 
 `AGENTS.md` после refactor является bootstrap/router. Command playbooks остаются pull-based в skills/docs и не должны возвращаться в always-on файл.
 
-Повышение этих лимитов считается архитектурным изменением и должно быть явно видно в diff/review. Снижение лимита после очередной оптимизации приветствуется и фиксирует достигнутую экономию как новый ceiling.
+Повышение этих лимитов считается архитектурным изменением и должно быть явно видно в diff/review. Снижение лимита после очередной оптимизации приветствуется и фиксирует достигнутую экономию как новый ceiling. Изменения #398 не меняют always-on limits AGENTS/CLAUDE.
+
+## Phase-specific context
+
+`context-budget.py` дополнительно возвращает `phaseContext`. Раздел `skills` содержит chars и ceiling каждого `.agents/skills/*/SKILL.md`; раздел `phases` отдельно показывает для plan/implement/review `skillChars`, `handoffChars`, `totalChars` и их ceilings. Для каждой фазы также публикуются `contextContract.manifestChars`, `artifactCount` и `sectionCount`. `handoffChars` измеряется по compact JSON, `totalChars = skillChars + handoffChars`.
+
+Для всех skills действует default ceiling 12 000 chars; для трёх phase skills и reference handoffs заданы отдельные границы:
+
+| Фаза | SKILL.md ceiling | Handoff ceiling | Total ceiling | Reference total |
+| --- | ---: | ---: | ---: | ---: |
+| plan | 12 000 | 12 000 | 22 000 | 13 130 |
+| implement | 6 500 | 10 000 | 16 500 | 10 001 |
+| review | 10 000 | 12 000 | 22 000 | 13 618 |
+
+Reference totals получены для fixture `linked-step-req-adr-v1`: временный checkout содержит связанные STEP/REQ/ADR и architecture section, а envelope каждой фазы возвращает настоящий `start_dispatch` после штатного lifecycle PLAN → IMPLEMENT → REVIEW. Поэтому замер включает фактические `step`, `semanticInputs`, `readPaths`, `contextReuse`, `deterministic` и top-level `fixReview`. Это воспроизводимая регрессионная точка, а не гарантированный размер handoff для произвольной задачи.
+
+В #398 `plan-step/SKILL.md` сокращён с 22 243 до 9 163 chars, `review-step/SKILL.md` — с 18 486 до 8 418 chars. Semantic invariants и negative marker checks сохранены.
 
 ## Python source и комментарии
 
@@ -113,4 +129,4 @@ python3 .harness/tools/context-budget.py --json
 
 `validate.py` включает тот же invariant в baseline integrity validation, а Harness Integrity CI отдельно запускает synthetic regression self-test.
 
-Нарушение budget — deterministic `FAIL`: новый always-on текст нельзя добавить незаметно. Сначала следует вынести детали в skill/docs/tool output или осознанно пересмотреть baseline.
+Нарушение любого budget — deterministic `FAIL`: новый always-on текст нельзя добавить незаметно, а превышение skill, handoff или total ceiling видно отдельно для соответствующей фазы. Сначала следует вынести детали в pull-based docs/tool output, сократить skill или осознанно пересмотреть соответствующий baseline.

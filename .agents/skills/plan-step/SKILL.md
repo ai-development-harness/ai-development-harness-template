@@ -4,148 +4,90 @@ description: Produce, independently review, fingerprint and persist a concrete i
 ---
 # plan-step
 
-Используй для `STEP PLAN STEP-NNN`. **Планирование строго just-in-time (#331):** по умолчанию советуй `STEP NEXT` → `STEP RUN STEP-NNN` для ближайшего исполнимого STEP, а не генерируй пачку `STEP PLAN` для далёких задач. Явный пользовательский `STEP PLAN` остаётся допустимым, но для задачи вне текущего next-executable scope предупреди о вероятном устаревании после изменений REQ/ADR/STEP/architecture и предложи отложить; не выполняй массовое перепланирование Ready-планов. Если `STEP RUN` выбрал ближайший STEP с устаревшим Ready-планом, делай **новый** PLAN + независимый planning review перед IMPLEMENT. Старый Ready stamp не является evidence новой реализации.
+Используй для `STEP PLAN STEP-NNN`. Планируй just-in-time: обычный следующий шаг — `STEP NEXT` → `STEP RUN STEP-NNN`, а не пакет PLAN для далёких задач. Старый Ready stamp после изменения semantic inputs не является evidence: нужен новый PLAN и independent review. Production code, STEP frontmatter, canonical Markdown, timestamps и fingerprints вручную не меняй и не вычисляй. Human-readable prose пиши на `language.documentation` с fallback на `language.default`.
 
-Используй `context.contextContract` как минимальный runtime-neutral набор artifacts/sections; legacy `readPaths` остаётся compatibility surface и не означает «прочитать файл целиком». Дополнительный context загружай только через explicit expansion с material reason; `.harness/tools/**` не входит в normal semantic context. Human-readable prose Implementation plan и planning-review пиши на `.harness/manifest.yaml → language.documentation` с fallback на `language.default`; protocol headings/keys не локализуй.
+Используй только dispatcher `context`: `contextContract.required` задаёт минимальные artifacts/sections, `readPaths` не требует чтения файлов целиком. Expansion нужен только с material reason; `.harness/tools/**` в обычный semantic context не входит. Перечисленные CRP leaves и active Project Principles применяй к STEP, каталоги не сканируй. Blocking PRN без approved deviation блокирует Ready, advisory — нет. `contextReuse` — только навигация по source-pinned источникам, не proof; stale summary перепроверь. Active legacy Execution Status после update сначала требует `PROJECT RECONCILE`.
 
-Если `context.contextReuse.status=REUSE_CANDIDATE`, используй summary как только навигационную подсказку к прежним подтверждённым источникам. Точные source hashes уже проверены Core; не перечитывай их целиком без нового вопроса, но спорные предпосылки перепроверяй из source of truth. При `STALE/MISSING` не доверяй прежнему reasoning. Результат значимого bounded grounding можешь зафиксировать через `context-reuse.py record` с явными source paths и коротким summary (не в transcript). Отвергнутые гипотезы можно сохранить там же только с concrete falsification evidence, чтобы другой агент не исследовал их заново при неизменных источниках. Эти заметки не являются grounds для PASS/BLOCKED.
+## 1. Проверь owning contract
 
-Execution Status ведёт global wrapper. Active legacy schema после Harness update является blocker: сначала `PROJECT RECONCILE`.
+Запусти `python3 .harness/tools/gate-reuse.py` и `python3 .harness/tools/planning-state.py output-contract STEP-NNN`.
 
-## Ранний output gate
+- Goal, Scope, Out of scope и Mutation policy согласованы; Acceptance следует из REQ/ADR; Verification доказывает Acceptance; dependencies, ownership и prerequisites достаточны.
+- ADR-STEP заранее объявляет `adr_outputs`. Files плана содержит только изменяемые paths/anchors, чтение входов описывается в Actions. Изменяемые `architecture_refs` требуют заранее объявленных `architecture_outputs`. Поздно найденный undeclared output означает остановку frozen invocation, contract correction и fresh PLAN.
+- Проверь bounded current-state claims только в configured architecture/projectOverview и связанных subsystem docs. Если поставка меняет утверждения о готовности или ограничениях, owning STEP должен разрешать точные документационные outputs; просто прочитанный вход не становится output. Accepted REQ/ADR под код не переписывай.
+- Contract conflict, missing decision/prerequisite или impossible Acceptance → `BLOCKED`, а не догадка и не скрытая правка frozen STEP.
 
-Перед PLAN действует `planning-state.py output-contract STEP-NNN`: ADR-STEP обязан иметь непустой `adr_outputs`; явные ADR/architecture результаты в Deliverables и Files должны иметь соответствующие declarations. Files плана перечисляет только изменяемые paths/anchors. Чтение входа описывай в Actions/Context, не в Files. Для whole-file Files с входными и выходными anchors объяви только изменяемые refs; остальные сохраняются входами. При обнаружении недостающего output после начала PLAN останови эту invocation, уточни owning STEP contract и начни новый PLAN: не меняй frozen input внутри той же execution. Draft writer, planning-review, stamp и completion повторяют gate. До согласования outputs проверь, не изменит ли результат STEP описательные утверждения о готовности затронутой подсистемы. Если такая документация является выходом, закрепи её в Scope/Mutation policy/Deliverables и, для изменяемых `architecture_refs`, в точных `architecture_outputs` **до** нового PLAN. Поздно выявленный undeclared output требует остановки текущей frozen invocation, contract correction и fresh PLAN; запрещены скрытая правка declarations и обход gate.
-
-## Phase A — requirements quality / clarification
-
-До consistency reasoning выполни Requirements Quality Gate по STEP и linked owning artifacts. Сначала получи ответ из existing REQ/ADR/OQ/architecture/codebase; не спрашивай то, что уже зафиксировано. Верни schema-v1 quality payload и проверь его через:
+Выполни Requirements Quality Gate по STEP и owning artifacts. Сначала ищи ответ в REQ/ADR/OQ/architecture/code; не спрашивай то, что уже зафиксировано. Проверь schema-v1 payload:
 
 ```bash
 python3 .harness/tools/requirements-quality.py --payload-file '<local-json-or->'
 ```
 
-`NEEDS_INPUT`/`BLOCKED` с blocking finding останавливает PLAN до targeted user input или canonical prerequisite. Ответ пользователя сохрани в соответствующий REQ/ADR/OQ/STEP и запусти gate повторно. Не оставляй решение только в chat/session state. Warning-only PASS продолжает planning.
+Blocking `NEEDS_INPUT`/`BLOCKED` останавливает PLAN. Ответ пользователя сохрани в соответствующий REQ/ADR/OQ/STEP и запусти gate повторно; warning-only PASS продолжает работу.
 
-## Phase B — deterministic + semantic contract validation
+## 2. Evidence и architecture
 
-1. Запусти:
-   ```bash
-   python3 .harness/tools/gate-reuse.py
-   ```
-2. Используй только `context`, уже возвращённый canonical dispatcher handoff: `context.contextContract.required` задаёт exact artifacts/sections, а deterministic facts остаются в том же handoff. Если `context.contextContract.coreReasoningPrinciples` непуст, прочитай **только** перечисленные `path` leaves и примени их к reasoning; не сканируй каталог CRP. `CRP-NNN` — Harness-owned reasoning rule и не является project `PRN-NNN`; Project Principles по-прежнему приходят отдельными canonical artifacts. Повторно `step-context.py`/resolver не вызывай. Не preload-ь unrelated docs/REQ/ADR; затем исследуй только действительно relevant code/tests/config. Completion dependency для PLAN не вычисляй.
-3. Проверь semantic consistency:
-   - Goal/Scope/Out of scope/Mutation policy согласованы;
-   - Acceptance следует из REQ/ADR и не требует forbidden mutation;
-   - Verification реально доказывает Acceptance;
-   - linked REQ совместимы;
-   - dependencies достаточны;
-   - ownership не конфликтует с соседними STEP;
-   - architecture prerequisite имеет explicit ref;
-   - OPEN OQ/TBD не блокирует решение.
+**Evidence Gate действует уже на стадии PLAN.** Новый failure/security/edge scenario без explicit contract или reproduced project evidence — hypothesis. Проверь необходимые preconditions и, если практично, самый дешёвый опровергающий эксперимент. До confirmation hypothesis порождает только bounded proof/falsification obligation в Verification/plan. Нельзя превращать её в production mutation, regression/security test, hardening, ADR/OQ/prerequisite или blocker. Framework capability не доказывает project reachability. Опровергнутую hypothesis отбрось; подтверждённую учитывай в пределах contract.
 
-   **Bounded current-state documentation check (#366).** Для поставляемой или изменяемой подсистемы проверь только configured `sources.architecture`, `sources.projectOverview` и непосредственно связанные subsystem docs, если они содержат material утверждения «ещё не реализовано / уже работает / будущая возможность / действующее ограничение». Пути бери из manifest и подтверждённых ссылок текущего STEP; не сканируй весь репозиторий. Определи, какие именно утверждения изменятся при успешном выполнении STEP и какие соседние ограничения останутся неизменными. Это описательный **current state**, а не повод менять Accepted REQ/ADR под код. Если delta существует, owning STEP обязан разрешать изменение точных файлов/разделов через Scope/Mutation policy, предусматривать документационные Deliverables и `architecture_outputs` для затронутых anchors из `architecture_refs`. Просто прочитанный вход нельзя объявлять output. Отсутствие требуемого разрешения/декларации означает contract correction и fresh PLAN, а не изменение frozen STEP во время PLAN. Если claims не меняются, документационный output не придумывай.
-4. Прочитай active Project Principles из configured `sources.principles` и semantic-оценкой определи применимость к этому STEP. Applicable `blocking` PRN без explicit approved deviation является blocker до Ready plan; `advisory` PRN сам по себе не блокирует. Active blocking principles входят в deterministic planning basis, поэтому изменение правила stale-ит Ready plan.
-5. Verification contract оформляй machine-executable: `- command: \`...\`` для автоматизируемой проверки; `- manual: ...` только для действительно semantic/visual проверки; `- product: FEATURE-*` для Acceptance, которое нужно доказать через реальную пользовательскую поверхность project-owned Verification Driver. `product` допустим только если `.agents/skills/verify-product/SKILL.md` и `docs/verification/feature-map.json` существуют, driver qualified, а feature entry связывает exact REQ/STEP Acceptance. Shell operators/pipes не используй — сложную проверку вынеси в repository script.
-   Опциональная карта `verification.impactMap` допускает сокращение Verification только при independent review полноты входов/общих зависимостей/Acceptance и точном соответствии каждой `- command:` записи. Не создавай map по одному только названию изменённого файла и не подменяй монолитную команду произвольным тестовым файлом. При неизвестном покрытии остаётся полный Verification. Project-owned map, если меняется при PLAN, должна иметь заранее разрешённый mutation scope; frozen contract не исправляй скрыто. См. `.harness/docs/INCREMENTAL_VERIFICATION.md`.
-   Для `highRiskFix` opt-in того же незавершённого STEP reviewer дополнительно проверяет `riskChecks` каждого исключающего flag, классификацию `externalState` всех parent/groups, `maxAgeSeconds`, связь locations будущих findings с checks и полноту transitive dependencies. Полный policy файл передаётся как обязательный `VERIFICATION_POLICY@STEP-NNN` context input. Полный первый PASS и fresh exact critical executions остаются обязательными; неизвестный внешний state нельзя объявлять `none` ради ускорения.
-   Для high-risk STEP с manual/product checks отдельно проверь `verification.manualContinuation`: полноту exact `localCommands/repeatCommands`, неизменность входов сохраняемых локальных PASS при observations и mutable external-state obligations. Без этой policy продолжение `MANUAL_REQUIRED` требует полный повтор, даже если `impactMap.highRiskFix` настроен. Не создавай декларацию без проверки её смысла и разрешённого mutation scope. См. `.harness/docs/MANUAL_VERIFICATION_CONTINUATION.md`.
+При cross-module/service, persistence/migration, public API/protocol, security, async/distributed state, plugin или critical compatibility выполни bounded `codebase-grounding` на том же context и привлеки read-only `architect`. Architect ищет missing decision, hidden coupling и incompatible boundary, но не строит plan. Неприменимые architecture dimensions не создают требований. Нерешённое durable decision требует ADR/OQ/prerequisite до Ready.
 
-   Для связанного corrective STEP после completed/PASS требуй наблюдение `late-defect.py` из configured `protocol.reviewDirectory`, источник trusted PASS и scope только конкретного исправления. При opt-in `verification.impactMap.reuse` independent planning-review проверяет точное соответствие команд/inputs/dependencies исходному baseline и повторный запуск `invalidatedChecks`; absence of source proof → full Verification, а не BLOCKED всего STEP. Historical REVIEW/Evidence не редактируй.
-   Если Acceptance содержит измеримый performance claim, performance optimization является целью STEP или пользователь явно требует benchmark, подключи internal `benchmark-methodology`. До измерения зафиксируй metric/unit/direction/scope и minimum material effect, exact baseline/candidate command + measurement-relevant environment, correctness counters/work proof, repeated-run strategy, bottleneck/sanity-limit и end-to-end relevance. В PLAN не выдумывай samples: запланируй benchmark execution как Verification и последующую deterministic проверку через `.harness/tools/benchmark-methodology.py`. `INCONCLUSIVE` не доказывает performance Acceptance.
-6. Contract conflict, missing prerequisite/decision или impossible acceptance => `BLOCKED`. Не расширяй contract догадкой.
-
-## Phase C — architecture completeness pass
-
-До architecture completeness оцени, нужна ли bounded mental model существующей реализации. Если ownership/state responsibility неочевидны, есть cross-module/service/API/integration boundary, shared async/concurrent state или plan зависит от runtime/data flow нескольких слоёв — вызови внутренний core capability `codebase-grounding` на **том же** `context.contextContract` из dispatcher handoff. Не запускай новый resolver. Используй validated structured grounding payload как read-only input для planner/architect; capability не строит plan и не принимает architecture decision. Для локального low-risk изменения в одном очевидном модуле отдельный grounding pass не нужен.
-
-Затем запусти deterministic blast-radius preflight:
+Запусти:
 
 ```bash
 python3 .harness/tools/semantic-blast-radius.py STEP-NNN --phase plan --json
 ```
 
-Если `required=true`, validated Codebase Grounding становится обязательным input для внутреннего core capability `semantic-blast-radius`. Он обязан отделить deterministic explicit impact от semantic hypotheses и выделить 1–2 critical safety assumptions. `INCONCLUSIVE` на PLAN допустим только как explicit proof obligation: каждый unresolved critical assumption перенеси в `Verification`/Implementation plan как concrete command/check до Ready. Не выдавай persuasive prose за proof и не запускай capability автоматически при `risk_flags: [none]`.
+Если `required=true`, передай validated grounding в `semantic-blast-radius`. Каждый unresolved critical assumption должен стать concrete proof obligation в Verification/plan до Ready; persuasive prose не является proof. При `risk_flags: [none]` capability не запускай.
 
-До формирования Implementation plan явно проверь применимые архитектурные измерения. Это semantic gate, а не checklist ради checklist: неприменимые пункты не создают искусственных требований.
+Опционально проверь `high-rigor.py --mode arena --phase plan --step STEP-NNN --json`. Только при `RUN` используй independent candidates и readonly judge с одним exact contract/rubric. Arena не заменяет обычные gates; `DEGRADED` зафиксируй и не называй high-rigor PASS, при `SKIP` fan-out не создавай.
 
-**Evidence Gate действует уже на стадии PLAN.** Новый security/failure/edge scenario без explicit REQ/ADR/STEP/PRN или reproduced project evidence сначала является hypothesis. Semantic Blast Radius/architect/reviewer могут сохранить такую hypothesis только как bounded proof/falsification obligation: concrete check в Verification/plan, который подтвердит или опровергнет необходимые preconditions. До confirmation запрещено превращать hypothesis в production mutation, regression/security test, hardening, ADR/OQ/prerequisite или planning blocker. Framework/platform capability сама по себе не является project-specific evidence. Invalidated hypothesis отбрасывается; confirmed scenario может влиять на plan только в пределах contract.
+## 3. Сформируй semantic plan
 
-- module/service/bounded-context boundaries и ownership;
-- data model, persistence, migrations, rollback и backward compatibility;
-- public/internal API, protocol/schema compatibility;
-- authn/authz, trust boundaries, tenant/user scoping и data exposure;
-- async/event/state-machine/concurrency semantics;
-- extension/plugin/integration boundaries;
-- indexing/search/cache consistency;
-- observability, failure modes и recovery behavior;
-- deployment/update/config compatibility;
-- cross-cutting constraints из linked REQ/ADR/architecture baseline.
+`implementationPlan` — непустой массив шагов; каждый шаг обязан содержать непустой `title` и понятные actions, а когда полезно — files/tests/risks. Каждое production action и новый test должен следовать из explicit contract, reproduced defect или confirmed scenario. Files не расширяют mutation scope.
 
-Если STEP затрагивает cross-module/service boundary, persistence schema/migration, public API/protocol, security boundary, distributed/async state, extension/plugin contract или critical compatibility, передай canonical PLAN context отдельному read-only `architect` agent/session. Architect не строит implementation plan: он adversarially ищет missing decision, hidden coupling, incompatible boundary и ADR/OQ/prerequisite. Material unresolved issue => `BLOCKED`.
+Минимальные обязательные ключи envelope:
 
-Architecture-sensitive решение нельзя прятать внутрь Implementation plan. Если durable decision ещё не принят, останови PLAN через ADR/OQ/prerequisite вместо того, чтобы выбирать архитектуру по ходу реализации.
-
-После grounding/blast-radius/architect pass проверь optional High-Rigor Arena:
-
-```bash
-python3 .harness/tools/high-rigor.py --mode arena --phase plan --step STEP-NNN --json
+```json
+{"implementationPlan":[{"title":"...","actions":["..."]}],"verification":[{"kind":"command|manual|product","value":"..."}]}
 ```
 
-Если preflight вернул `RUN`, используй internal `high-rigor`: все candidates получают один exact compact PLAN/decision contract и один rubric, пишут в отдельные local outputs, затем отдельный readonly judge оценивает candidates. Validated Arena synthesis — дополнительный planning input, но не заменяет Requirements Quality, Semantic Blast Radius, architect pass или independent planning-review. `DEGRADED` явно зафиксируй в planning rationale/handoff и продолжай только обычными существующими gates; не называй его high-rigor PASS. При `SKIP` никаких fan-out agents не создавай.
+Автоматизируемую verification оформляй `command` без shell control operators: `|`, `||`, `&&`, `;`, `<`, `>`, `>>`, `2>`, `2>>`, `&`. Сложную проверку выноси в repository script. `manual` предназначен только для semantic/visual проверки. `product` принимает `FEATURE-*` при qualified project Verification Driver, feature map и exact Acceptance link.
 
-## Phase D — semantic plan payload
+- Incremental `impactMap` допустим только при доказанном покрытии Acceptance, команд, inputs и shared dependencies; неизвестное покрытие означает full Verification. Project policy меняется только в разрешённом scope.
+- `highRiskFix` требует полного producer-bound baseline, finding-to-check связей, exact critical/external executions и сохранения risk flags. `manualContinuation` требует точных local/repeat commands и external-state obligations; без достаточного proof действует full rerun.
+- Corrective STEP после late defect проверяет trusted source PASS, observation и `invalidatedChecks`; исторические reports не редактируй.
+- Performance Acceptance требует `benchmark-methodology`: metric/unit/direction/scope, material threshold, exact commands/environment, repeated samples, correctness/work proof и end-to-end relevance. `INCONCLUSIVE` не доказывает Acceptance.
 
-Не редактируй STEP/frontmatter вручную. Сформируй только semantic JSON:
+Если current-state claims меняются, добавь точечное documentation action после реализации и semantic Verification новых facts; соседние неизменённые claims не переписывай.
 
-- `implementationPlan` — непустой массив шагов;
-- каждый шаг: `title`, непустой `actions[]`, optional `files[]`, `tests[]`, `risks[]`; production action и новый regression/security test должны быть traceable к explicit contract, reproduced defect или confirmed project-specific scenario; unverified hypothesis допустима только как bounded proof/falsification obligation, а не как mutation/test/hardening;
-- `verification` — массив `{"kind":"command|manual|product","value":"..."}`; для `product` value — canonical `FEATURE-*` из `docs/verification/feature-map.json`;
-Если проверка current-state выявила material delta, включи в `implementationPlan` точечное обновление названных разделов **после подтверждения реализации**, а в `verification` — подходящую semantic/manual проверку соответствия code/Evidence, ограничений и неизменённых соседних claims. В `files[]` указывай только изменяемые пути/anchors с заранее разрешённым output; в PLAN не объявляй будущую функцию уже поставленной. Документальный текст не требует повторного запуска несвязанных product/E2E tests, но обязательный Verification и freshness gates не ослабляй.
-- optional `executionGroups` — machine-readable DAG поверх 1-based элементов `implementationPlan`. Добавляй groups только когда декомпозиция действительно полезна и conflict boundary можно выразить явно. Каждая group содержит `id`, human-readable `title`, `steps[]`, `dependsOn[]`, non-empty `mutationPaths[]`, non-empty `verificationResponsibilities[]`, `parallel`. Если groups заданы, они покрывают каждый implementation step ровно один раз. `parallel=true` допустим только для кандидата с доказуемо непересекающимся declared mutation surface; это **не** команда на запуск concurrent agents.
+Optional `executionGroups` добавляй только при полезной декомпозиции и явной conflict boundary. Groups покрывают steps ровно один раз, задают dependencies, conservative non-empty mutation paths и verification responsibilities. `parallel=true` допустим только при семантически и детерминированно непересекающихся surfaces; это не разрешение запускать agents. Writer проверяет DAG и coverage.
 
-Сохрани payload только под `.harness/local/**` либо передай через stdin и вызови:
+Передай только JSON через stdin или `.harness/local/**`:
 
 ```bash
 python3 .harness/tools/semantic-writer.py plan-draft STEP-NNN --payload-file '<local-json-or->'
 ```
 
-Writer сам заменяет только `## Implementation plan` / `## Verification`, переводит plan в `draft`, валидирует Verification и возвращает exact context/content fingerprints.
+Writer валидирует payload, заменяет Implementation plan/Verification, переводит plan в draft и возвращает exact basis/hashes. Исправляй только указанные поля payload; canonical STEP вручную не редактируй.
 
-## Phase E — independent planning-review payload
+## 4. Независимый planning review
 
-Передай persisted draft отдельному `reviewer` agent/session, отличному от planner и от architect, если тот привлекался. Если Semantic Blast Radius был required, передай reviewer также его **validated result** как phase-local evidence, чтобы reviewer мог сопоставить unresolved critical proof obligations с persisted Verification/plan. Planning reviewer выполняет adversarial pass и обязан проверить:
+Передай persisted draft отдельному reviewer, отличному от planner и architect. При required blast-radius передай validated result. Reviewer проверяет material architecture impacts, compatibility/recovery, ownership, Verification↔Acceptance, incremental coverage, documentation outputs, proof obligations и Evidence Gate. Для executionGroups читай `execution-groups.py STEP-NNN --json` и проверь semantic независимость, достаточность mutation paths и responsibilities. Для ADR-STEP проверяй процесс принятия решения и prerequisites, а не проводи бесплатный editorial audit; authored ADR не входит во входной fingerprint.
 
-- покрывает ли plan все material architecture impacts;
-- не скрыто ли новое durable architecture decision без ADR/OQ/prerequisite;
-- учтены ли migration/rollback/failure/recovery/compatibility paths, когда они применимы;
-- не появляется ли hidden ownership conflict или новая cross-STEP dependency;
-- действительно ли Verification доказывает Acceptance;
-- если выбран incremental Verification, доказано ли полное покрытие команд/Acceptance и shared test inputs проектной картой; неверная/неполная карта не может быть основанием сокращать проверки;
-- если поставка меняет current-state claims, включены ли **в тот же owning STEP** точные документационные разделы/outputs, action после реализации и semantic Verification обновлённых фактов; не оставил ли planner «future/absent» после предусмотренной поставки. Пропуск material delta — BLOCKED до contract correction/fresh PLAN. При отсутствии delta не требуй фиктивного документационного STEP, outputs или тестов; проверяй только bounded relevant claims, не аудит всех документов;
-- для STEP с material risk flags выполнен ли required Semantic Blast Radius и перенесены ли все unresolved critical proof obligations из PLAN result в Verification/plan;
-- не основан ли plan на недоказанном предположении о соседней подсистеме;
-- не превратил ли planner/architect/Semantic Blast Radius unverified hypothesis в production work, regression/security test, hardening, ADR/OQ/prerequisite или blocker вместо bounded proof/falsification obligation;
-- любой новый reviewer-derived security/failure scenario сначала проходит Evidence Gate: preconditions → cheapest practical falsification → confirmed либо discard. Неподтверждённая hypothesis сама по себе не может BLOCK-ировать PLAN.
-- если persisted draft содержит `plan.execution_groups`, прочитай canonical projection через `execution-groups.py STEP-NNN --json` и проверь, что group purpose соответствует связанным plan steps, declared `mutationPaths` достаточно консервативны, `verificationResponsibilities` реально проверяют group outcome, а `parallel=true` не основан только на разных filenames. Deterministic отсутствие overlap — необходимое, но не достаточное semantic доказательство независимости.
+Finding материален только если меняет допустимость/observable implementation behaviour, нарушает REQ/ADR/STEP или оставляет обязательный acceptance/verification/prerequisite без owner/path. Style notes оставь в rationale. Новая reviewer hypothesis проходит тот же Evidence Gate: Неподтверждённая hypothesis сама по себе не может BLOCK-ировать PLAN.
 
-Reviewer возвращает только material findings, которые меняют допустимость или содержание реализации. Material finding — это минимум одно из: plan приводит к иному observable implementation behaviour; противоречит Accepted ADR/REQ/STEP contract; оставляет обязательный acceptance/verification/prerequisite без владельца или доказуемого пути выполнения. Wording/style/clarity notes, не меняющие эти свойства, помещай только в `rationale` и не превращай в blocker.
-
-Для `type: adr` planning-review проверяет адекватность плана принятия/фиксации решения, prerequisites, ownership, compatibility и Verification. Сам authored ADR не является вторым объектом full editorial review на каждом PLAN round; формулировки ADR блокируют PLAN только если создают material contradiction/ambiguity по определению выше. Собственный ADR, заранее объявленный в `adr_outputs`, — результат ADR-STEP и не входит во входной fingerprint (#360); внешние ADR остаются входами. Изменение текста результата проверяет REVIEW, включая `fix_delta` после FIX. Если план синхронизирует раздел из `architecture_refs`, проверь заранее объявленный `architecture_outputs`: Files плана не исключает вход из basis автоматически. При отсутствующем объявлении верни owning STEP contract на уточнение до Ready; не меняй Scope/outputs скрыто внутри PLAN.
-
-Если привлекаешь reviewer/architect/specialized subagent, brief обязан явно сказать: читать только repository files из выданного context; не читать outputs/transcripts/temp files других agents; не ждать и не polling-ить другие reviewers; вернуть свой результат сразу после собственного pass. Параллельные specialized reviewers независимы.
-
-Reviewer возвращает только:
+Subagent brief: читать только выданный repository context, не читать чужие transcripts/temp outputs, не polling-ить других reviewers и вернуть собственный результат. Ответ:
 
 ```json
 {"verdict":"pass|blocked","findings":[],"rationale":"..."}
 ```
 
-Не создавай planning-review Markdown/frontmatter вручную. Передай payload в:
+Передай его writer-у:
 
 ```bash
 python3 .harness/tools/semantic-writer.py planning-review STEP-NNN --payload-file '<local-json-or->'
 ```
 
-Writer сам вычисляет current `context_basis` / `plan_content_hash`, резервирует immutable `PLAN-REVIEW-<timestamp>.md`, валидирует report и при PASS вызывает canonical Ready stamp. BLOCKED report остаётся durable evidence, plan не становится Ready. Количество durable planning-review rounds внутри текущей active `STEP PLAN` execution ограничено `.harness/manifest.yaml → execution.maxPlanReviewCycles`; historical reports прошлых explicit PLAN invocations budget новой execution не расходуют. При `PLAN_REVIEW_LIMIT_REACHED` не запускай очередной auto-fix/re-PLAN. Остановись и передай пользователю оставшиеся findings.
+Writer сам вычисляет current basis/content hash, создаёт immutable review и при PASS ставит Ready. Не создавай report или fingerprints вручную. При `PLAN_REVIEW_LIMIT_REACHED` не начинай бесконечный auto-fix/re-PLAN: передай оставшиеся findings пользователю.
 
-После writer завершай execution только значением `completionResult` из его JSON; для PASS planning review это `SUCCESS`, для blocker — `BLOCKED`. Не переинтерпретируй verdict. Изменение Implementation plan/upstream semantic input позже по-прежнему stale-ит Ready fingerprints. Production code не меняй.
+Заверши dispatcher только `completionResult` writer-а: PASS review → `SUCCESS`, blocker → `BLOCKED`. Любой deterministic `BLOCKED` останавливает segment; verdict не переинтерпретируй. Позднейшее изменение semantic inputs делает Ready stale через Core fingerprints.

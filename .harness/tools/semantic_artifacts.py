@@ -59,6 +59,7 @@ from review_gates import required_reviewers
 from fix_delta import review_scope, enforce_findings, clear_scope, FixDeltaError
 from fix_delta_completion import validate_fix_delta_coverage_reuse
 from verification import (
+    VerificationError,
     render_verification_entries,
     validate_verification_entries,
     verification_subject_content_hash,
@@ -66,33 +67,57 @@ from verification import (
 
 
 class SemanticArtifactError(ValueError):
-    """Invalid semantic payload or failed canonical artifact write."""
+    """Invalid semantic payload with bounded retryable field diagnostics."""
+
+    def __init__(
+        self, message: str, *, code: str | None = None,
+        field_errors: list[dict[str, Any]] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code or "SEMANTIC_ARTIFACT_BLOCKED"
+        supplied = field_errors or []
+        self.field_errors = supplied[:8]
+        self.truncated_field_errors = max(0, len(supplied) - len(self.field_errors))
+
+
+def _invalid(
+    field: str, expected: str, *, message: str | None = None,
+    code: str = "SEMANTIC_FIELD_INVALID",
+) -> SemanticArtifactError:
+    return SemanticArtifactError(
+        message or f"{field} must be {expected}", code=code,
+        field_errors=[{
+            "code": code, "field": field, "expected": expected,
+            "retryableWithCorrection": True,
+        }],
+    )
 
 
 def _require_object(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
-        raise SemanticArtifactError(f"{label} must be an object")
+        raise _invalid(label, "object")
     return value
 
 
 def _exact_keys(value: dict[str, Any], allowed: set[str], label: str) -> None:
     unexpected = sorted(set(value) - allowed)
     if unexpected:
-        raise SemanticArtifactError(
-            f"{label} has unsupported keys: " + ", ".join(unexpected)
+        raise _invalid(
+            label, "supported keys: " + ", ".join(sorted(allowed)),
+            message=f"{label} has unsupported keys: " + ", ".join(unexpected),
         )
 
 
 def _text(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise SemanticArtifactError(f"{label} must be a non-empty string")
+        raise _invalid(label, "non-empty string")
     return value.strip()
 
 
 def _single_line(value: Any, label: str) -> str:
     result = _text(value, label)
     if "\n" in result or "\r" in result:
-        raise SemanticArtifactError(f"{label} must be a single line")
+        raise _invalid(label, "single line")
     return result
 
 
@@ -100,19 +125,19 @@ def _string_array(value: Any, label: str, *, required: bool = False) -> list[str
     if value is None and not required:
         return []
     if not isinstance(value, list):
-        raise SemanticArtifactError(f"{label} must be an array")
+        raise _invalid(label, "array")
     result = [
         _single_line(item, f"{label}[{index}]")
         for index, item in enumerate(value)
     ]
     if required and not result:
-        raise SemanticArtifactError(f"{label} must not be empty")
+        raise _invalid(label, "non-empty array")
     return result
 
 
 def _implementation_plan(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not value:
-        raise SemanticArtifactError("implementationPlan must be a non-empty array")
+        raise _invalid("implementationPlan", "non-empty array")
     steps: list[dict[str, Any]] = []
     allowed = {"title", "actions", "files", "tests", "risks"}
     for index, raw in enumerate(value, 1):
@@ -212,7 +237,18 @@ def write_plan_draft(root: Path, step_id: str, payload: Any) -> dict[str, Any]:
         execution_groups = normalize_execution_groups(data.get("executionGroups"), len(implementation_steps))
     except ExecutionGroupError as exc:
         raise SemanticArtifactError(str(exc)) from exc
-    verification = validate_verification_entries(data.get("verification"))
+    try:
+        verification = validate_verification_entries(data.get("verification"))
+    except VerificationError as exc:
+        raise SemanticArtifactError(
+            str(exc), code=exc.code,
+            field_errors=[{
+                "code": exc.code,
+                "field": exc.field or "verification",
+                "expected": exc.expected or "valid verification entries",
+                "retryableWithCorrection": True,
+            }],
+        ) from exc
     verification_text = render_verification_entries(verification)
 
     task = read_task(root, step_id)
@@ -261,16 +297,27 @@ def _planning_payload(payload: Any) -> tuple[str, list[str], str]:
     _exact_keys(data, {"verdict", "findings", "rationale"}, "planning review payload")
     verdict = data.get("verdict")
     if verdict not in {"pass", "blocked"}:
-        raise SemanticArtifactError("planning review verdict must be pass or blocked")
+        raise _invalid(
+            "verdict", "pass or blocked",
+            message="planning review verdict must be pass or blocked",
+        )
     raw_findings = data.get("findings")
     if not isinstance(raw_findings, list):
-        raise SemanticArtifactError("planning review findings must be an array")
+        raise _invalid(
+            "findings", "array", message="planning review findings must be an array",
+        )
     findings = [_text(item, f"findings[{index}]") for index, item in enumerate(raw_findings)]
     if verdict == "pass" and findings:
-        raise SemanticArtifactError("PASS planning review must have no findings")
+        raise _invalid(
+            "findings", "empty array for PASS planning review",
+            message="PASS planning review must have no findings",
+        )
     if verdict == "blocked" and not findings:
-        raise SemanticArtifactError("BLOCKED planning review requires findings")
-    rationale = _text(data.get("rationale"), "planning review rationale")
+        raise _invalid(
+            "findings", "non-empty array for BLOCKED planning review",
+            message="BLOCKED planning review requires findings",
+        )
+    rationale = _text(data.get("rationale"), "rationale")
     return verdict, findings, rationale
 
 
@@ -412,7 +459,17 @@ def _finding(value: Any, index: int) -> dict[str, Any]:
     try:
         return normalize_finding(value, index)
     except FindingContractError as exc:
-        raise SemanticArtifactError(str(exc)) from exc
+        code = exc.code
+        raise SemanticArtifactError(
+            str(exc),
+            code=code,
+            field_errors=[{
+                "code": code,
+                "field": exc.field or f"findings[{index}]",
+                "expected": exc.expected or "valid Review Contract v3 finding",
+                "retryableWithCorrection": True,
+            }],
+        ) from exc
 
 def _specialized_payload(value: Any) -> dict[str, dict[str, str]]:
     if value is None:
@@ -425,8 +482,8 @@ def _specialized_payload(value: Any) -> dict[str, dict[str, str]]:
         _exact_keys(item, {"status", "evidence"}, f"specializedReviews.{kind}")
         status = item.get("status")
         if status not in {"pass", "fail", "blocked"}:
-            raise SemanticArtifactError(
-                f"specializedReviews.{kind}.status must be pass|fail|blocked"
+            raise _invalid(
+                f"specializedReviews.{kind}.status", "pass|fail|blocked",
             )
         result[kind] = {
             "status": status,
@@ -446,25 +503,60 @@ def _step_review_payload(payload: Any) -> dict[str, Any]:
     )
     verdict = data.get("verdict")
     if verdict not in {"pass", "fail", "blocked"}:
-        raise SemanticArtifactError("step review verdict must be pass|fail|blocked")
+        raise _invalid(
+            "verdict", "pass|fail|blocked",
+            message="step review verdict must be pass|fail|blocked",
+        )
     raw = data.get("findings")
     if not isinstance(raw, list):
-        raise SemanticArtifactError("step review findings must be an array")
-    findings = [_finding(item, index) for index, item in enumerate(raw, 1)]
+        raise _invalid(
+            "findings", "array", message="step review findings must be an array",
+        )
+    findings: list[dict[str, Any]] = []
+    field_errors: list[dict[str, Any]] = []
+    for index, item in enumerate(raw, 1):
+        try:
+            findings.append(_finding(item, index))
+        except SemanticArtifactError as exc:
+            field_errors.extend(exc.field_errors)
+    if field_errors:
+        raise SemanticArtifactError(
+            "findings payload requires correction",
+            code="FINDING_CONTRACT_INVALID",
+            field_errors=field_errors,
+        )
     if verdict == "pass" and findings:
-        raise SemanticArtifactError("PASS step review must have no findings")
+        raise _invalid(
+            "findings", "empty array for PASS step review",
+            message="PASS step review must have no findings",
+        )
     if verdict == "fail":
         if not findings:
-            raise SemanticArtifactError("FAIL step review requires findings")
+            raise _invalid(
+                "findings", "non-empty array for FAIL step review",
+                message="FAIL step review requires findings",
+            )
         if any(item["category"] == "contract" for item in findings):
-            raise SemanticArtifactError("FAIL cannot contain contract findings")
+            raise _invalid(
+                "findings", "no contract findings for FAIL",
+                message="FAIL cannot contain contract findings",
+            )
         if not any(item["category"] in {"implementation", "evidence"} for item in findings):
-            raise SemanticArtifactError("FAIL requires implementation/evidence finding")
+            raise _invalid(
+                "findings", "implementation or evidence finding for FAIL",
+                message="FAIL requires implementation/evidence finding",
+            )
     if verdict == "blocked":
         if not findings:
-            raise SemanticArtifactError("BLOCKED step review requires findings")
+            raise _invalid(
+                "findings", "non-empty array for BLOCKED step review",
+                message="BLOCKED step review requires findings",
+            )
         if not any(item["category"] in {"contract", "evidence"} for item in findings):
-            raise SemanticArtifactError("BLOCKED requires contract/evidence finding")
+            raise _invalid(
+                "findings", "contract or evidence finding for BLOCKED",
+                message="BLOCKED requires contract/evidence finding",
+            )
     return {
         "verdict": verdict,
         "findings": findings,
