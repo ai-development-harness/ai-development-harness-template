@@ -6,6 +6,7 @@ from pathlib import Path
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from command_dispatch import complete_dispatch, start_dispatch, resume_dispatch
@@ -29,6 +30,9 @@ from step_context import build_step_context
 from verification import run_step_verification
 from semantic_artifacts import (
     SemanticArtifactError,
+    _implementation_plan,
+    _planning_payload,
+    _step_review_payload,
     write_plan_draft,
     write_planning_review,
     write_step_review,
@@ -142,7 +146,143 @@ Synthetic fixture.
 """
 
 
+def valid_finding() -> dict:
+    return {
+        "title": "Reference defect",
+        "severity": "high",
+        "category": "implementation",
+        "location": {"path": "src/api.ts", "line": 1},
+        "scenario": {"given": "API", "when": "called", "then": "defect"},
+        "expected": "correct response",
+        "observed": "incorrect response",
+        "impact": "Acceptance fails",
+        "repair": {"direction": "Correct response", "admissibleAlternatives": []},
+        "constraints": [],
+        "evidence": ["python3 -c \"print(1)\" exited 0"],
+        "evidenceBasis": {
+            "kind": "reproduced",
+            "source": "reference check",
+            "preconditions": [],
+            "verification": {
+                "method": "run reference check",
+                "result": "defect reproduced",
+                "outcome": "confirmed",
+            },
+        },
+    }
+
+
+def assert_field_error(operation, field: str, expected: str, code: str) -> None:
+    try:
+        operation()
+    except SemanticArtifactError as exc:
+        assert len(exc.field_errors) == 1, exc.field_errors
+        item = exc.field_errors[0]
+        assert item == {
+            "code": code,
+            "field": field,
+            "expected": expected,
+            "retryableWithCorrection": True,
+        }, item
+    else:
+        raise AssertionError(f"invalid {field} was accepted")
+
+
+def review_with_finding(finding: dict) -> None:
+    _step_review_payload({"verdict": "fail", "findings": [finding]})
+
+
+def plan_with_verification(verification: list) -> None:
+    write_plan_draft(Path("unused"), "STEP-001", {
+        "implementationPlan": [{"title": "Step", "actions": ["Action"]}],
+        "verification": verification,
+    })
+
+
+def test_writer_diagnostics() -> None:
+    assert_field_error(
+        lambda: _implementation_plan([{"title": "", "actions": ["Action"]}]),
+        "implementationPlan[1].title", "non-empty string", "SEMANTIC_FIELD_INVALID",
+    )
+    assert_field_error(
+        lambda: plan_with_verification([{"kind": "shell", "value": "echo ok"}]),
+        "verification[1].kind", "command, manual or product", "VERIFICATION_CONTRACT_INVALID",
+    )
+    assert_field_error(
+        lambda: plan_with_verification([{"kind": "command", "value": ""}]),
+        "verification[1].value", "non-empty value", "VERIFICATION_CONTRACT_INVALID",
+    )
+    assert_field_error(
+        lambda: plan_with_verification([{"kind": "command", "value": "echo ok && echo done"}]),
+        "verification[1].value", "command without shell control operators", "VERIFICATION_CONTRACT_INVALID",
+    )
+
+    finding = valid_finding()
+    finding["repair"]["direction"] = ""
+    assert_field_error(
+        lambda: review_with_finding(finding), "findings[1].repair.direction",
+        "non-empty string", "FINDING_CONTRACT_INVALID",
+    )
+    finding = valid_finding()
+    finding["evidence"] = []
+    assert_field_error(
+        lambda: review_with_finding(finding), "findings[1].evidence",
+        "non-empty evidence array", "FINDING_EVIDENCE_INCOMPLETE",
+    )
+    finding = valid_finding()
+    finding["evidenceBasis"]["verification"]["method"] = ""
+    assert_field_error(
+        lambda: review_with_finding(finding),
+        "findings[1].evidenceBasis.verification.method",
+        "non-empty method", "FINDING_EVIDENCE_INCOMPLETE",
+    )
+
+    assert_field_error(
+        lambda: _step_review_payload({"verdict": "unknown", "findings": []}),
+        "verdict", "pass|fail|blocked", "SEMANTIC_FIELD_INVALID",
+    )
+    assert_field_error(
+        lambda: _step_review_payload({"verdict": "pass", "findings": [], "rationale": "PASS"}),
+        "verificationObservations", "non-empty string", "SEMANTIC_FIELD_INVALID",
+    )
+    assert_field_error(
+        lambda: _step_review_payload({
+            "verdict": "pass", "findings": [], "verificationObservations": "PASS",
+        }),
+        "rationale", "non-empty string", "SEMANTIC_FIELD_INVALID",
+    )
+    assert_field_error(
+        lambda: _planning_payload({"verdict": "unknown", "findings": []}),
+        "verdict", "pass or blocked", "SEMANTIC_FIELD_INVALID",
+    )
+    assert_field_error(
+        lambda: _planning_payload({"verdict": "pass", "findings": []}),
+        "rationale", "non-empty string", "SEMANTIC_FIELD_INVALID",
+    )
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SOURCE_ROOT / ".harness/tools/semantic-writer.py"),
+            "step-review", "STEP-001", "--payload-file", "-",
+        ],
+        cwd=SOURCE_ROOT,
+        input=json.dumps({"verdict": "fail", "findings": [None] * 12}),
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    assert proc.returncode != 0, proc
+    result = json.loads(proc.stdout)
+    assert result["status"] == "BLOCKED", result
+    assert result["reasonCode"] == "FINDING_CONTRACT_INVALID", result
+    assert len(result["fieldErrors"]) == 8, result
+    assert result["truncatedFieldErrors"] == 4, result
+    assert all(item["retryableWithCorrection"] is True for item in result["fieldErrors"])
+    assert all(item["field"] and item["expected"] for item in result["fieldErrors"])
+
+
 def main() -> int:
+    test_writer_diagnostics()
+
     with tempfile.TemporaryDirectory(prefix="harness-semantic-writers-") as tmp:
         root = Path(tmp)
         copy_tracked(root)

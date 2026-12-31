@@ -36,10 +36,30 @@ EVIDENCE_KINDS = {"contract", "reproduced", "inferred"}
 class FindingContractError(ValueError):
     """Malformed or unsupported structured review finding."""
 
+    def __init__(
+        self, message: str, *, code: str = "FINDING_CONTRACT_INVALID",
+        field: str | None = None, expected: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.field = field
+        self.expected = expected
 
-def _text(value: Any, label: str) -> str:
+
+def _invalid(field: str, expected: str, *, message: str | None = None) -> FindingContractError:
+    code = (
+        "FINDING_EVIDENCE_INCOMPLETE"
+        if ".evidence" in field else "FINDING_CONTRACT_INVALID"
+    )
+    return FindingContractError(
+        message or f"{field} must be {expected}",
+        code=code, field=field, expected=expected,
+    )
+
+
+def _text(value: Any, label: str, *, expected: str = "non-empty string") -> str:
     if not isinstance(value, str) or not value.strip():
-        raise FindingContractError(f"{label} must be a non-empty string")
+        raise _invalid(label, expected)
     result = value.strip()
     if "\r" in result:
         result = result.replace("\r\n", "\n").replace("\r", "\n")
@@ -49,7 +69,7 @@ def _text(value: Any, label: str) -> str:
 def _single_line(value: Any, label: str) -> str:
     result = _text(value, label)
     if "\n" in result:
-        raise FindingContractError(f"{label} must be a single line")
+        raise _invalid(label, "single line")
     return result
 
 
@@ -57,31 +77,37 @@ def _string_list(value: Any, label: str) -> list[str]:
     if value is None:
         return []
     if not isinstance(value, list):
-        raise FindingContractError(f"{label} must be an array")
+        raise _invalid(label, "array")
     return [_single_line(item, f"{label}[{index}]") for index, item in enumerate(value)]
 
 
 def _location(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
-        raise FindingContractError(f"{label} must be an object")
+        raise _invalid(label, "object")
     unknown = sorted(set(value) - {"path", "line"})
     if unknown:
-        raise FindingContractError(f"{label} has unsupported keys: {', '.join(unknown)}")
+        raise _invalid(
+            label, "only path and line keys",
+            message=f"{label} has unsupported keys: {', '.join(unknown)}",
+        )
     path = _single_line(value.get("path"), f"{label}.path")
     line = value.get("line")
     if line is not None and (
         isinstance(line, bool) or not isinstance(line, int) or line < 1
     ):
-        raise FindingContractError(f"{label}.line must be null or a positive integer")
+        raise _invalid(f"{label}.line", "null or a positive integer")
     return {"path": path, "line": line}
 
 
 def _scenario(value: Any, label: str) -> dict[str, str]:
     if not isinstance(value, dict):
-        raise FindingContractError(f"{label} must be an object")
+        raise _invalid(label, "object")
     unknown = sorted(set(value) - {"given", "when", "then"})
     if unknown:
-        raise FindingContractError(f"{label} has unsupported keys: {', '.join(unknown)}")
+        raise _invalid(
+            label, "only given, when and then keys",
+            message=f"{label} has unsupported keys: {', '.join(unknown)}",
+        )
     return {
         "given": _text(value.get("given"), f"{label}.given"),
         "when": _text(value.get("when"), f"{label}.when"),
@@ -89,19 +115,20 @@ def _scenario(value: Any, label: str) -> dict[str, str]:
     }
 
 
-def _repair(value: Any) -> dict[str, Any]:
+def _repair(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
-        raise FindingContractError("repair must be an object")
+        raise _invalid(label, "object")
     unknown = sorted(set(value) - {"direction", "admissibleAlternatives"})
     if unknown:
-        raise FindingContractError(
-            "repair has unsupported keys: " + ", ".join(unknown)
+        raise _invalid(
+            label, "only direction and admissibleAlternatives keys",
+            message=f"{label} has unsupported keys: " + ", ".join(unknown),
         )
     return {
-        "direction": _text(value.get("direction"), "repair.direction"),
+        "direction": _text(value.get("direction"), f"{label}.direction"),
         "admissibleAlternatives": _string_list(
             value.get("admissibleAlternatives"),
-            "repair.admissibleAlternatives",
+            f"{label}.admissibleAlternatives",
         ),
     }
 
@@ -109,55 +136,58 @@ def _repair(value: Any) -> dict[str, Any]:
 def _evidence_basis(value: Any, label: str) -> dict[str, Any]:
     """Validate Review Contract v3 evidence gate for one material finding."""
     if not isinstance(value, dict):
-        raise FindingContractError(f"{label} must be an object")
+        raise _invalid(label, "object")
     unknown = sorted(set(value) - {"kind", "source", "preconditions", "verification"})
     if unknown:
-        raise FindingContractError(
-            f"{label} has unsupported keys: " + ", ".join(unknown)
+        raise _invalid(
+            label, "kind, source, preconditions and verification keys",
+            message=f"{label} has unsupported keys: " + ", ".join(unknown),
         )
 
     kind = _single_line(value.get("kind"), f"{label}.kind")
     if kind not in EVIDENCE_KINDS:
-        raise FindingContractError(
-            f"{label}.kind must be one of {sorted(EVIDENCE_KINDS)}"
-        )
+        raise _invalid(f"{label}.kind", f"one of {sorted(EVIDENCE_KINDS)}")
     preconditions = _string_list(value.get("preconditions"), f"{label}.preconditions")
     if kind == "inferred" and not preconditions:
-        raise FindingContractError(
-            f"{label}.preconditions must not be empty for inferred findings"
+        raise _invalid(
+            f"{label}.preconditions", "non-empty array for inferred findings",
         )
 
     verification = value.get("verification")
     if not isinstance(verification, dict):
-        raise FindingContractError(f"{label}.verification must be an object")
+        raise _invalid(f"{label}.verification", "object")
     verification_unknown = sorted(set(verification) - {"method", "result", "outcome"})
     if verification_unknown:
-        raise FindingContractError(
-            f"{label}.verification has unsupported keys: "
-            + ", ".join(verification_unknown)
+        raise _invalid(
+            f"{label}.verification", "only method, result and outcome keys",
+            message=f"{label}.verification has unsupported keys: "
+            + ", ".join(verification_unknown),
         )
     outcome = _single_line(
         verification.get("outcome"),
         f"{label}.verification.outcome",
     )
     if outcome != "confirmed":
-        raise FindingContractError(
-            f"{label}.verification.outcome must be confirmed; "
-            "invalidated/unverified hypotheses are not durable findings"
+        raise _invalid(
+            f"{label}.verification.outcome", "confirmed",
+            message=f"{label}.verification.outcome must be confirmed; "
+            "invalidated/unverified hypotheses are not durable findings",
         )
 
     return {
         "kind": kind,
-        "source": _text(value.get("source"), f"{label}.source"),
+        "source": _text(value.get("source"), f"{label}.source", expected="non-empty source"),
         "preconditions": preconditions,
         "verification": {
             "method": _text(
                 verification.get("method"),
                 f"{label}.verification.method",
+                expected="non-empty method",
             ),
             "result": _text(
                 verification.get("result"),
                 f"{label}.verification.result",
+                expected="non-empty result",
             ),
             "outcome": outcome,
         },
@@ -201,8 +231,9 @@ def normalize_finding(
         raise FindingContractError(
             f"unsupported finding contract version: {contract_version}"
         )
+    label = f"findings[{index}]"
     if not isinstance(value, dict):
-        raise FindingContractError(f"findings[{index}] must be an object")
+        raise _invalid(label, "object")
     allowed = {
         "id",
         "title",
@@ -222,43 +253,37 @@ def normalize_finding(
         allowed.add("evidenceBasis")
     unknown = sorted(set(value) - allowed)
     if unknown:
-        raise FindingContractError(
-            f"findings[{index}] has unsupported keys: " + ", ".join(unknown)
+        raise _invalid(
+            label, "supported Review Contract fields",
+            message=f"{label} has unsupported keys: " + ", ".join(unknown),
         )
 
     finding_id = value.get("id")
     expected_id = f"F-{index:03d}"
     if finding_id is None:
         finding_id = expected_id
-    finding_id = _single_line(finding_id, f"findings[{index}].id")
+    finding_id = _single_line(finding_id, f"{label}.id")
     if finding_id != expected_id:
-        raise FindingContractError(
-            f"findings[{index}].id must be {expected_id}"
-        )
+        raise _invalid(f"{label}.id", expected_id)
 
-    severity = _single_line(value.get("severity"), f"findings[{index}].severity")
-    category = _single_line(value.get("category"), f"findings[{index}].category")
+    severity = _single_line(value.get("severity"), f"{label}.severity")
+    category = _single_line(value.get("category"), f"{label}.category")
     if severity not in SEVERITIES:
-        raise FindingContractError(
-            f"findings[{index}].severity must be one of {sorted(SEVERITIES)}"
-        )
+        raise _invalid(f"{label}.severity", f"one of {sorted(SEVERITIES)}")
     if category not in CATEGORIES:
-        raise FindingContractError(
-            f"findings[{index}].category must be one of {sorted(CATEGORIES)}"
-        )
+        raise _invalid(f"{label}.category", f"one of {sorted(CATEGORIES)}")
 
-    title = _single_line(value.get("title"), f"findings[{index}].title")
-    location = _location(value.get("location"), f"findings[{index}].location")
-    scenario = _scenario(value.get("scenario"), f"findings[{index}].scenario")
+    title = _single_line(value.get("title"), f"{label}.title")
+    location = _location(value.get("location"), f"{label}.location")
+    scenario = _scenario(value.get("scenario"), f"{label}.scenario")
 
-    expected = _text(value.get("expected"), f"findings[{index}].expected")
-    observed = _text(value.get("observed"), f"findings[{index}].observed")
-    evidence = _string_list(
-        value.get("evidence"), f"findings[{index}].evidence"
-    )
+    expected = _text(value.get("expected"), f"{label}.expected")
+    observed = _text(value.get("observed"), f"{label}.observed")
+    evidence = _string_list(value.get("evidence"), f"{label}.evidence")
     if contract_version >= 3 and not evidence:
-        raise FindingContractError(
-            f"findings[{index}].evidence must not be empty in Review Contract v3"
+        raise _invalid(
+            f"{label}.evidence", "non-empty evidence array",
+            message=f"{label}.evidence must not be empty in Review Contract v3",
         )
 
     result: dict[str, Any] = {
@@ -270,26 +295,21 @@ def normalize_finding(
         "scenario": scenario,
         "expected": expected,
         "observed": observed,
-        "impact": _text(value.get("impact"), f"findings[{index}].impact"),
-        "repair": _repair(value.get("repair")),
-        "constraints": _string_list(
-            value.get("constraints"), f"findings[{index}].constraints"
-        ),
+        "impact": _text(value.get("impact"), f"{label}.impact"),
+        "repair": _repair(value.get("repair"), f"{label}.repair"),
+        "constraints": _string_list(value.get("constraints"), f"{label}.constraints"),
         "evidence": evidence,
     }
     if contract_version >= 3:
         result["evidenceBasis"] = _evidence_basis(
-            value.get("evidenceBasis"),
-            f"findings[{index}].evidenceBasis",
+            value.get("evidenceBasis"), f"{label}.evidenceBasis",
         )
 
     result["fingerprint"] = finding_fingerprint(result)
 
     supplied = value.get("fingerprint")
     if supplied is not None and supplied != result["fingerprint"]:
-        raise FindingContractError(
-            f"findings[{index}].fingerprint does not match deterministic fingerprint"
-        )
+        raise _invalid(f"{label}.fingerprint", "matching deterministic fingerprint")
     return result
 
 

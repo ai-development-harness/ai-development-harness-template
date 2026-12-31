@@ -187,6 +187,12 @@ def main() -> int:
             "reasonCode": getattr(exc, "code", "SEMANTIC_ARTIFACT_BLOCKED"),
             "message": str(exc),
         }
+        field_errors = getattr(exc, "field_errors", [])
+        if field_errors:
+            result["fieldErrors"] = field_errors
+        truncated = getattr(exc, "truncated_field_errors", 0)
+        if truncated:
+            result["truncatedFieldErrors"] = truncated
 
     if args.pretty:
         print(json.dumps(result, ensure_ascii=False, indent=2))

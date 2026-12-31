@@ -48,7 +48,11 @@ GitHub Actions official actions pinned по immutable commit SHA, соответ
 Pull Request проверяется собственным validator-ом из своего же дерева, поэтому изменения trust boundary (`.harness/tools/**`, policy TOML, `.claude/settings.json`, `.codex/**`, `.github/**`) шаг `Flag Harness trust boundary changes` помечает warning-аннотациями для обязательного ручного review (см. `THREAT_MODEL.md`).
 Для command transition gate workflow дополнительно проверяет отрицательный case (`GIT PR > COMMIT` обязан завершиться non-zero).
 
-Context budget gate фиксирует размер Harness-controlled always-on instructions до выбора skill. Generated project blocks в `AGENTS.md` учитываются отдельно и не входят в core limit. Текущий baseline: 7 224 chars для Codex и 8 029 chars для Claude Code (после сокращения always-on bootstrap на ~60%). Подробности — в [`TOKEN_ECONOMY.md`](TOKEN_ECONOMY.md).
+Context budget gate фиксирует размер Harness-controlled always-on instructions до выбора skill. Generated project blocks в `AGENTS.md` учитываются отдельно и не входят в core limit. Прежний baseline не изменён: 7 224 chars для Codex и 8 029 chars для Claude Code (после сокращения always-on bootstrap на ~60%).
+
+Дополнительно `phaseContext` проверяет каждый `.agents/skills/*/SKILL.md`, а для plan/implement/review — отдельные ceilings skill, reference handoff и их суммы. `context-budget-self-test.py` закрепляет независимость role budgets: превышение лимита одной фазы не скрывается успехом другой. Reference fixture `linked-step-req-adr-v1` создаётся во временном checkout, а все три envelope возвращаются настоящим dispatcher/context resolver; текущие totals и ceilings описаны в [`TOKEN_ECONOMY.md`](TOKEN_ECONOMY.md#phase-specific-context). Сокращённые plan/review skills сохраняют semantic invariants и negative marker checks.
+
+`semantic-artifacts-self-test.py` также проверяет структурированные и bounded diagnostics writer: полные nested paths, `code/field/expected`, максимум 8 `fieldErrors` и подсчёт `truncatedFieldErrors`. Оба regression-файла автоматически обнаруживаются общим `run-self-tests.py`.
 
 Отдельный gate границ вычислений модели проверяет, что `.harness/reasoning-boundaries.json` и generated-блок [`REASONING_BOUNDARIES.md`](REASONING_BOUNDARIES.md) совпадают с CTS, а каждый объявленный условный быстрый путь указывает на существующую функцию. Проверка входит в общий `validate.py`, а синтетическая регрессия автоматически обнаруживается `run-self-tests.py`.
 

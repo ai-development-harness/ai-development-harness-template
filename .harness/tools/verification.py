@@ -60,6 +60,24 @@ SHELL_CONTROL_TOKENS = {
 class VerificationError(ValueError):
     """Invalid or unprovable Verification contract."""
 
+    def __init__(
+        self, message: str, *, code: str | None = None,
+        field: str | None = None, expected: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code or getattr(self, "code", "VERIFICATION_CONTRACT_INVALID")
+        self.field = field
+        self.expected = expected
+
+
+def _invalid_verification(
+    field: str, expected: str, *, message: str | None = None,
+) -> VerificationError:
+    return VerificationError(
+        message or f"{field} must be {expected}",
+        field=field, expected=expected,
+    )
+
 
 class VerificationInputsStale(VerificationError):
     """Входы Verification изменились после фактического запуска проверок."""
@@ -117,33 +135,32 @@ def parse_verification(root: Path, step_id: str) -> list[dict[str, str]]:
 def validate_verification_entries(entries: Any) -> list[dict[str, str]]:
     """Validate structured Verification payload before STEP mutation."""
     if not isinstance(entries, list) or not entries:
-        raise VerificationError("verification must be a non-empty array")
+        raise _invalid_verification("verification", "non-empty array")
     normalized: list[dict[str, str]] = []
     for index, item in enumerate(entries, 1):
+        label = f"verification[{index}]"
         if not isinstance(item, dict):
-            raise VerificationError(f"verification[{index}] must be an object")
+            raise _invalid_verification(label, "object")
         unexpected = sorted(set(item) - {"kind", "value"})
         if unexpected:
-            raise VerificationError(
-                f"verification[{index}] has unsupported keys: " + ", ".join(unexpected)
+            raise _invalid_verification(
+                label, "only kind and value keys",
+                message=f"{label} has unsupported keys: " + ", ".join(unexpected),
             )
         kind = item.get("kind")
         value = item.get("value")
         if kind not in {"command", "manual", "product"}:
-            raise VerificationError(
-                f"verification[{index}].kind must be command, manual or product"
-            )
+            raise _invalid_verification(f"{label}.kind", "command, manual or product")
         if not isinstance(value, str) or not value.strip():
-            raise VerificationError(
-                f"verification[{index}].value must be non-empty"
+            raise _invalid_verification(
+                f"{label}.value", "non-empty value",
+                message=f"{label}.value must be non-empty",
             )
         value = value.strip()
         if kind == "command":
-            _argv(value)
+            _argv(value, field=f"{label}.value")
         if kind == "product" and PRODUCT_RE.fullmatch(f"- product: {value}") is None:
-            raise VerificationError(
-                f"verification[{index}].value must be a FEATURE-* id"
-            )
+            raise _invalid_verification(f"{label}.value", "FEATURE-* id")
         normalized.append({"kind": kind, "value": value})
     return normalized
 
@@ -163,19 +180,32 @@ def render_verification_entries(entries: Any) -> str:
     return "\n".join(lines)
 
 
-def _argv(command: str) -> list[str]:
+def _argv(command: str, *, field: str | None = None) -> list[str]:
     try:
         argv = shlex.split(command)
     except ValueError as exc:
-        raise VerificationError(f"cannot parse verification command {command!r}: {exc}") from exc
+        error = VerificationError(f"cannot parse verification command {command!r}: {exc}")
+        if field is not None:
+            error.field = field
+            error.expected = "parseable command"
+        raise error from exc
     if not argv:
+        if field is not None:
+            raise _invalid_verification(
+                field, "non-empty command", message="verification command is empty",
+            )
         raise VerificationError("verification command is empty")
     controls = sorted(token for token in argv if token in SHELL_CONTROL_TOKENS)
     if controls:
-        raise VerificationError(
+        message = (
             "shell control operators are not supported; move complex logic "
             "into a repository script: " + ", ".join(controls)
         )
+        if field is not None:
+            raise _invalid_verification(
+                field, "command without shell control operators", message=message,
+            )
+        raise VerificationError(message)
     return argv
 
 

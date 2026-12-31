@@ -1077,6 +1077,29 @@ Writer принимает payload через stdin (`--payload-file -`) либо
 
 Для одноразового semantic transport предпочтителен stdin. Если используется local payload-файл, `semantic-writer.py` принимает только regular lexical path под `.harness/local/**` без symlink-компонентов. После нормального завершения writer удаляется только тот же неизменённый file identity; parsing/validation/write failure сохраняет payload для retry. Если secondary cleanup невозможен или path успел измениться, primary PASS/FAIL не откатывается — writer возвращает cleanup warning и оставляет файл.
 
+## Диагностика ошибок payload
+
+При ошибке writer сохраняет `status=BLOCKED`, `reasonCode` и прежний текстовый `message`. При наличии адресных ошибок добавляется `fieldErrors`: не более 8 объектов с `code`, `field`, `expected` и `retryableWithCorrection`. Если ошибок больше, `truncatedFieldErrors` содержит число не включённых в ответ записей; при отсутствии усечения это поле не выводится. Модель исправляет указанные поля того же payload и повторяет writer, а не редактирует canonical artifact вручную.
+
+Пример диагностики неполного evidence у finding:
+
+```json
+{
+  "schemaVersion": 1,
+  "status": "BLOCKED",
+  "reasonCode": "FINDING_CONTRACT_INVALID",
+  "message": "findings payload requires correction",
+  "fieldErrors": [
+    {
+      "code": "FINDING_EVIDENCE_INCOMPLETE",
+      "field": "findings[1].evidence",
+      "expected": "non-empty evidence array",
+      "retryableWithCorrection": true
+    }
+  ]
+}
+```
+
 ## Trust chain
 
 - timestamp/name резервируются через `O_CREAT|O_EXCL`;
@@ -1312,7 +1335,7 @@ Validator-ы должны использовать этот layer, а не по�
 
 ---
 
-# 17. Always-on context budget
+# 17. Always-on и phase-specific context budget
 
 ## Файлы
 
@@ -1322,12 +1345,12 @@ Validator-ы должны использовать этот layer, а не по�
 
 ## Роль
 
-Dependency-free gate фиксирует верхнюю границу Harness-controlled текста, который runtime получает до выбора command-specific skill. Он не оценивает semantic качество инструкций и не использует tokenizer конкретной модели.
+Dependency-free gate фиксирует верхнюю границу Harness-controlled always-on текста, размер каждого skill и отдельные бюджеты plan/implement/review для skill + reference handoff. Он не оценивает semantic качество инструкций и не использует tokenizer конкретной модели.
 
 ## Когда использовать
 
-- после изменения `AGENTS.md` или `CLAUDE.md`;
-- при рефакторинге bootstrap/routing instructions;
+- после изменения `AGENTS.md`, `CLAUDE.md` или `.agents/skills/*/SKILL.md`;
+- при рефакторинге bootstrap/routing instructions или phase handoff;
 - в Harness Integrity CI;
 - при анализе token economy перед release.
 
@@ -1337,9 +1360,15 @@ Dependency-free gate фиксирует верхнюю границу Harness-co
 - Claude controlled budget: тот же controlled `AGENTS.md` + `CLAUDE.md`;
 - корректность marker boundaries: malformed/duplicate START/END дают FAIL;
 - наличие и UTF-8 читаемость always-on files;
-- отсутствие роста controlled context выше текущего post-refactor ceiling: 7 224 chars для Codex и 8 029 chars для Claude.
+- прежние always-on ceilings: 7 224 chars для Codex и 8 029 chars для Claude;
+- каждый `.agents/skills/*/SKILL.md`: default ceiling 12 000 chars, для plan-step — 12 000, implement-step — 6 500, review-step — 10 000;
+- reference handoff и total для каждой semantic роли: plan — 12 000/22 000, implement — 10 000/16 500, review — 12 000/22 000 chars соответственно.
 
 `projectChars` и `observedChars` возвращаются для диагностики, но project-owned generated blocks не расходуют core Harness budget.
+
+Machine-readable `phaseContext` содержит per-skill `chars/maxChars/withinBudget`, per-role `skillChars`, `handoffChars`, `totalChars`, ceilings и `withinBudget`. Для reference fixture `linked-step-req-adr-v1` также возвращаются `contextContract.manifestChars`, `artifactCount` и `sectionCount`. Fixture создаётся во временном checkout; настоящий dispatcher возвращает envelope со `step`, `semanticInputs`, `readPaths`, `contextReuse`, `deterministic` и top-level `fixReview` для REVIEW. Reference totals измеряют именно эту fixture и не являются общей гарантией для любой задачи. Текущие значения и таблица ceilings приведены в [`TOKEN_ECONOMY.md`](TOKEN_ECONOMY.md#phase-specific-context).
+
+Self-test отдельно проверяет, что превышение budget одной роли не маскируется успешным результатом другой роли.
 
 ## CLI
 
@@ -1367,7 +1396,7 @@ python3 .harness/tools/context-budget.py --json
 
 ## Внутренние зависимости / Граница ответственности
 
-Tool использует только Python stdlib и считает Unicode characters, а не model-specific tokens. Он измеряет bootstrap overhead Harness, но не запрещает project-owned context. `validate.py` вызывает тот же `evaluate_context_budget()` как часть baseline integrity gate.
+Tool использует Python stdlib и существующие Core modules, а для reference envelope — временный Git fixture и настоящий dispatcher. Он считает Unicode characters, а не model-specific tokens, измеряет bootstrap overhead Harness, skills и reference handoffs, но не запрещает project-owned context и не вычисляет фактический handoff произвольной STEP. `validate.py` вызывает тот же `evaluate_context_budget()` как часть baseline integrity gate.
 
 Подробные правила token economy описаны в [`TOKEN_ECONOMY.md`](TOKEN_ECONOMY.md).
 
