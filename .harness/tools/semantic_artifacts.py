@@ -321,7 +321,9 @@ def _planning_payload(payload: Any) -> tuple[str, list[str], str]:
     return verdict, findings, rationale
 
 
-def write_planning_review(root: Path, step_id: str, payload: Any) -> dict[str, Any]:
+def write_planning_review(
+    root: Path, step_id: str, payload: Any, *, ledger: Any = None,
+) -> dict[str, Any]:
     """Create one execution-bound planning review and stamp matching PASS plan."""
     verdict, findings, rationale = _planning_payload(payload)
 
@@ -329,6 +331,8 @@ def write_planning_review(root: Path, step_id: str, payload: Any) -> dict[str, A
     # keep execution_id as durable provenance; historical episodes never consume
     # budget of a new explicit PLAN.
     with execution_state_lock(root):
+        recovered = ledger.recover() if ledger is not None else None
+        recovered_path = recovered[0].resolve() if recovered is not None else None
         execution = active_execution_for_command(root, f"STEP PLAN {step_id}")
         if execution is None:
             raise SemanticArtifactError(
@@ -341,8 +345,11 @@ def write_planning_review(root: Path, step_id: str, payload: Any) -> dict[str, A
             for item in planning_review_reports(root, step_id)
             if item["document"]["frontmatter"].get("execution_id") == execution_id
         ]
+        recovering = recovered_path is not None and any(
+            item["path"].resolve() == recovered_path for item in existing_reports
+        )
         max_rounds = max_plan_review_cycles(root)
-        if len(existing_reports) >= max_rounds:
+        if not recovering and len(existing_reports) >= max_rounds:
             return {
                 "schemaVersion": 1,
                 "status": "BLOCKED",
@@ -365,7 +372,9 @@ def write_planning_review(root: Path, step_id: str, payload: Any) -> dict[str, A
             if issues:
                 raise SemanticArtifactError("OUTPUT_DECLARATIONS_REQUIRED: " + "; ".join(issues))
         plan = task["frontmatter"].get("plan")
-        if not isinstance(plan, dict) or plan.get("status") != "draft":
+        if not isinstance(plan, dict) or plan.get("status") not in (
+            {"draft", "ready"} if recovering else {"draft"}
+        ):
             raise SemanticArtifactError("planning review requires plan.status=draft")
 
         basis = planning_context_basis(root, step_id)
@@ -416,6 +425,7 @@ def write_planning_review(root: Path, step_id: str, payload: Any) -> dict[str, A
             "PLAN-REVIEW-",
             directory=directory,
             content_factory=content_factory,
+            ledger=ledger,
         )
         errors = validate_planning_review_report(
             root, path, expected_step_id=step_id
@@ -432,7 +442,7 @@ def write_planning_review(root: Path, step_id: str, payload: Any) -> dict[str, A
             "completionResult": "SUCCESS" if verdict == "pass" else "BLOCKED",
             "stepId": step_id,
             "executionId": execution_id,
-            "planReviewCycles": len(existing_reports) + 1,
+            "planReviewCycles": len(existing_reports) if recovering else len(existing_reports) + 1,
             "maxPlanReviewCycles": max_rounds,
             "verdict": verdict,
             "report": path.resolve().relative_to(root.resolve()).as_posix(),
@@ -441,7 +451,23 @@ def write_planning_review(root: Path, step_id: str, payload: Any) -> dict[str, A
         }
         if verdict == "pass":
             try:
-                result["plan"] = stamp_plan(root, step_id)
+                report_rel = path.resolve().relative_to(root.resolve()).as_posix()
+                if recovering and plan.get("status") == "ready":
+                    if plan.get("reviewed_report") != report_rel:
+                        raise SemanticArtifactError(
+                            "recovered planning review does not match the Ready plan"
+                        )
+                    result["plan"] = {
+                        "stepId": step_id,
+                        "planStatus": "ready",
+                        "planRevision": plan.get("revision"),
+                        "planBasis": basis,
+                        "planContentHash": plan_hash,
+                        "planContextComponents": plan.get("context_components", []),
+                        "planningReview": report_rel,
+                    }
+                else:
+                    result["plan"] = stamp_plan(root, step_id)
             except (OSError, ValueError) as exc:
                 result["status"] = "BLOCKED"
                 result["completionResult"] = "BLOCKED"
@@ -669,7 +695,9 @@ def _render_findings(findings: list[dict[str, Any]]) -> str:
             chunks.append("")
     return "\n".join(chunks).strip()
 
-def write_step_review(root: Path, step_id: str, payload: Any) -> dict[str, Any]:
+def write_step_review(
+    root: Path, step_id: str, payload: Any, *, ledger: Any = None,
+) -> dict[str, Any]:
     """Create one validated immutable implementation review for exact revision."""
     data = _step_review_payload(payload)
     try:
@@ -835,6 +863,7 @@ def write_step_review(root: Path, step_id: str, payload: Any) -> dict[str, Any]:
         "REVIEW-",
         directory=directory,
         content_factory=content_factory,
+        ledger=ledger,
     )
     errors = validate_review_report(
         root,

@@ -176,7 +176,13 @@ def _report_parts(
     return meta, title, complete_sections
 
 
-def _active(root: Path, execution_id: str, kind: str) -> tuple[str, dict[str, Any]]:
+def _active(
+    root: Path,
+    execution_id: str,
+    kind: str,
+    *,
+    recovery_path: Path | None = None,
+) -> tuple[str, dict[str, Any], dict[str, Any] | None]:
     """Сверить identity с текущей running command; не доверять kind от LLM."""
     if not isinstance(execution_id, str) or not execution_id:
         raise OperationalReportError("EXECUTION_ID_REQUIRED", "executionId from handoff required")
@@ -203,25 +209,50 @@ def _active(root: Path, execution_id: str, kind: str) -> tuple[str, dict[str, An
             "REPORT_EXECUTION_CONTEXT_INVALID",
             "current execution does not contain a valid semantic context",
         )
-    if context.get("operationalReport") is not None:
+    existing = context.get("operationalReport")
+    if existing is not None:
+        if (
+            recovery_path is not None
+            and isinstance(existing, dict)
+            and isinstance(existing.get("path"), str)
+            and root / existing["path"] == recovery_path
+        ):
+            return command, parsed, existing
         raise OperationalReportError("REPORT_ALREADY_RECORDED", "current execution already has a report")
-    return command, parsed
+    return command, parsed, None
 
 
 def write_operational_report(
     root: Path, kind: str, payload: Any, *, execution_id: str,
+    ledger: Any = None,
 ) -> dict[str, Any]:
     """Создать и валидировать immutable report, затем записать receipt в local state.
 
-    Crash после durable create, но до receipt может оставить orphan report.
-    Такой файл не даёт SUCCESS; повторный вызов резервирует НОВОЕ имя.
+    В legacy-вызове без ledger crash после durable create, но до receipt может
+    оставить orphan report без SUCCESS. Control API передаёт proposal ledger,
+    который доказывает и переиспользует уже созданный artifact при retry.
     """
     root = root.resolve()
     if kind not in KIND_CONFIG:
         raise OperationalReportError("REPORT_KIND_UNSUPPORTED", f"unsupported kind: {kind}")
     directory_fn, prefix, validate, heading = KIND_CONFIG[kind]
     with execution_state_lock(root):
-        command, parsed = _active(root, execution_id, kind)
+        recovered = ledger.recover() if ledger is not None else None
+        command, parsed, existing = _active(
+            root, execution_id, kind,
+            recovery_path=recovered[0] if recovered is not None else None,
+        )
+        if existing is not None:
+            return {
+                "schemaVersion": 1,
+                "status": "PASS",
+                "completionResult": "SUCCESS",
+                "executionId": execution_id,
+                "kind": kind,
+                "report": existing["path"],
+                "reportSha256": existing["sha256"],
+                "writerValidated": True,
+            }
         directory = directory_fn(root)
         if not directory.resolve().is_relative_to(root):
             raise OperationalReportError("REPORT_DIRECTORY_UNSAFE", "report directory escapes root")
@@ -242,7 +273,9 @@ def write_operational_report(
             )
             return render_document(frontmatter, body)
 
-        path, instant = create_durable_report(prefix, directory=directory, content_factory=render)
+        path, instant = create_durable_report(
+            prefix, directory=directory, content_factory=render, ledger=ledger,
+        )
         content = render(instant).encode("utf-8")
         issues = validate(root, path)
         if issues or path.read_bytes() != content:

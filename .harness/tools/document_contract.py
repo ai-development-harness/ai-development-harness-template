@@ -138,6 +138,11 @@ def create_durable_report(
     позволяет rollback удалить только report этой транзакции; см.
     `_create_owned_report`.
     """
+    recover = getattr(ledger, "recover", None)
+    if callable(recover):
+        recovered = recover()
+        if recovered is not None:
+            return recovered
     directory.mkdir(parents=True, exist_ok=True)
     instant = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
 

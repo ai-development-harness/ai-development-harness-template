@@ -58,6 +58,12 @@ Completed execution не хранится в полном виде бескон�
 
 Compaction выполняется автоматически при каждой записи под тем же execution lock. Bounded-history invariant двухмерный: terminal window ограничен количеством records, а каждый durable `current.details` — serialized byte-budget. Oversized metadata отклоняется до mutation и никогда не обрезается молча. Нормальная работа не требует отдельной команды очистки.
 
+Typed Control API дополнительно хранит proposal receipts в `.harness/local/execution/control-receipts/<proposalId>.json`. Receipt — не event log: на проект сохраняется максимум 128 records. Вытесняются records уже terminal executions и pre-writer `accepted`, для которых повторное выполнение ещё не имеет side effects. Active `writer_committed/completion_started/completed` receipts не удаляются автоматически. При исчерпании места новый proposal получает `PROPOSAL_RECEIPT_LIMIT` до writer mutation.
+
+Receipt проходит состояния `accepted → writer_committed → completion_started → completed`; `plan_draft`, не завершающий PLAN, остаётся `writer_committed` с текущим handoff. Отказ completion без state mutation возвращает receipt в предыдущее состояние и typed error, а не кеширует отказ. Для immutable reports reservation сохраняет path/staging/SHA-256/createdAt до записи, publication подтверждается inode. Retry под тем же execution lock доказывает artifact по bytes и завершает либо staging publication, либо execution completion. Неизвестные или изменённые bytes получают `PROPOSAL_ARTIFACT_CHANGED`, а не признаются своими.
+
+Принятый `complete_command` сохраняет compact `controlProposal` с `proposalId/payloadDigest/command/result` в execution record и recent terminal. Новый proposal перезаписывает proof, последующий legacy semantic completion очищает его, а deterministic continuation вроде PUSH после COMMIT сохраняет. После crash retry обязан найти совпадающее proof: чужой BLOCKED или transition без такого proof даёт `STALE_SEMANTIC_RESULT` и не завершает receipt. Terminal response восстанавливается из exact executionId, без resolver более новой invocation.
+
 ### Migration schema v1 → v2
 
 Legacy `schemaVersion: 1` читается самим execution layer:

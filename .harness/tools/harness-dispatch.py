@@ -6,12 +6,8 @@ import argparse
 import json
 from pathlib import Path
 
-from command_dispatch import (
-    complete_dispatch,
-    resume_dispatch,
-    route_command,
-    start_dispatch,
-)
+from command_dispatch import resume_dispatch, route_command
+from control_api import complete_command, start_command
 
 
 def repo_root() -> Path:
@@ -27,12 +23,12 @@ def emit(value: object, *, pretty: bool) -> None:
 
 def _dispatch(root: Path, args: argparse.Namespace) -> dict:
     if args.action == "start":
-        return start_dispatch(root, args.command)
+        return start_command(root, args.command)
     if args.action == "complete":
         details = json.loads(args.details_json) if args.details_json else None
         if details is not None and not isinstance(details, dict):
             raise ValueError("--details-json must decode to a JSON object")
-        return complete_dispatch(
+        return complete_command(
             root,
             args.root_command,
             args.command,
