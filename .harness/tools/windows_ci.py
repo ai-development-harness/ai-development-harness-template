@@ -21,7 +21,7 @@ GROUPS = {
     # Дорогие lifecycle suites получают отдельные runners; каждый из прежних
     # 11 тестов выполняется ровно один раз, итоговый gate требует все группы.
     "execution": ("execution", "reliable-orchestration-fault", "operational-reports",
-                  "operational-completion", "operational-integration", "local-cleanup"),
+                  "operational-completion", "operational-integration", "local-cleanup", "control-api"),
     "verification": ("verification", "verification-environment"),
     "incremental": ("verification-incremental",),
     "manual": ("verification-manual-continuation",),
@@ -31,8 +31,8 @@ GROUPS = {
 
 def validate_groups() -> None:
     names = [name for group in GROUPS.values() for name in group]
-    if len(names) != 19 or len(set(names)) != len(names):
-        raise ValueError("Windows-набор должен содержать 19 различных self-tests")
+    if len(names) != 20 or len(set(names)) != len(names):
+        raise ValueError("Windows-набор должен содержать 20 различных self-tests")
 
 
 def finalize(needs: dict) -> bool:

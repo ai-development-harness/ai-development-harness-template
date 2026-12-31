@@ -63,7 +63,35 @@ python3 .harness/tools/harness-dispatch.py route --command '<canonical command>'
 
 Execution Status хранится в `.harness/local/execution/execution-status.json`, сериализует concurrent read-modify-write transaction project-local advisory lock и не является canonical project evidence. Подробности — в `.harness/docs/EXECUTION_STATUS.md`.
 
-### 0.3. Цепочки
+### 0.3. Typed Control API
+
+Внешний Supervisor использует versioned JSON stdin/stdout и не формирует canonical command strings:
+
+```bash
+python3 .harness/tools/control-api.py < request.json
+```
+
+Обязательный envelope:
+
+```json
+{
+  "schemaVersion": 1,
+  "operation": "StartOrResumeStepRun",
+  "projectRoot": "/abs/path/project",
+  "gitRoot": "/abs/path/project",
+  "input": {"stepId": "STEP-001"}
+}
+```
+
+Schema v1 поддерживает только `projectRoot == gitRoot`; realpath обязан совпасть с фактическим Git root. Multi-project context получает `UNSUPPORTED_MULTI_PROJECT_CONTEXT`, symlink escape и root mismatch — typed `BLOCKED` без fallback на `cwd`. Операции: `GetProjectContext`, `StartOrResumeStepRun`, `GetExecutionStatus`, `GetCurrentHandoff`, `SubmitSemanticProposal`, `BlockExecution`, `ListHumanBlockers`.
+
+`SubmitSemanticProposal` принимает `rootExecutionId`, `childExecutionId`, `proposalId`, `proposalKind` и `payload`. В текущем Core root и child handoff используют один `executionId`; child command проверяется по exact running command. Поддерживаемые kinds: `plan_draft`, `planning_review`, `step_review`, `audit_report`, `release_report`, `skill_search_report` и `execution_result`. Последний содержит `result` и optional `details` и разрешён только для `STEP IMPLEMENT/FIX/RUN` и `GIT COMMIT/PUSH/PR`: для PLAN, REVIEW и operational commands обязательный canonical writer нельзя заменить самостоятельным verdict.
+
+Writer и последующий completion/resolution выполняются под общим `execution_state_lock`. Receipt связывает SHA-256 canonical payload с `proposalId`: повтор тех же bytes возвращает сохранённый outcome без второго writer/commit; другие bytes получают `PROPOSAL_ID_COLLISION`. Immutable report reservation, publication и recovery используют тот же ledger-протокол `create_durable_report`. Fault injection и cross-process concurrency проверяются `control-api-self-test.py`.
+
+Ответ содержит `outcome/status`, `executionId`, `handoff` либо `result`; отказ — `error.code/category/message/retryable/requiresHuman` и optional bounded `details`, без raw traceback. `harness-dispatch.py start/complete` вызывает те же `control_api.start_command/complete_command`; CTS и старый интерактивный workflow не меняются.
+
+### 0.4. Цепочки
 
 Оператор `>` разрешён только внутри одной CTS domain. Вся цепочка валидируется до первого segment. Следующий segment запускается только если фактический result предыдущего входит в `onPreviousResult` edge и runtime preconditions доказаны.
 
@@ -77,7 +105,7 @@ HARNESS UPDATE CHECK TO vX.X.X > APPLY
 
 Отсутствующий/reverse edge, смена domain/STEP target или `BLOCKED` останавливает execution; выполненные mutations автоматически не откатываются.
 
-### 0.4. Deterministic dispatch
+### 0.5. Deterministic dispatch
 
 `HARNESS HELP`, `HARNESS STATUS`, `HARNESS RESUME`, `HARNESS DOCTOR`, `HARNESS CONFIG`, `HARNESS UPDATE CHECK/APPLY`, `PROJECT STATUS`, `STEP LIST`, `STEP SHOW STEP-NNN`, `STEP NEXT`, а также `GIT CHECK`, mechanical `GIT SYNC` и `GIT PR FINISH` зарегистрированы в CTS как `dispatch.kind=deterministic`. Dispatcher выполняет их без semantic handoff/model call.
 

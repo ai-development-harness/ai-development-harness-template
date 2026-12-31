@@ -29,6 +29,7 @@ from command_transitions import (
     validate_transition_table,
 )
 from execution_status import (
+    _intent_resume_blocker,
     begin_command,
     block_execution,
     complete_command,
@@ -1193,7 +1194,29 @@ def complete_dispatch(
             and command_route.get("domain") == "STEP"
             and command_route.get("operation") in {"IMPLEMENT", "FIX", "REVIEW"}
         ):
-            checkpoint = resolve_execution(root, active)
+            # Receipt создан writer этой execution. Его durable report не должен
+            # запускать recovery до явного completion: resolver иначе завершит
+            # child заранее и вернёт ложный CTS conflict при обычном writer → complete.
+            review_receipt = (
+                active.get("current", {}).get("context", {}).get("reviewReport")
+                if command_route.get("operation") == "REVIEW"
+                else None
+            )
+            review_verdict = (
+                str(review_receipt.get("verdict", "")).upper()
+                if isinstance(review_receipt, dict)
+                else None
+            )
+            if (
+                review_verdict == result
+                or (review_verdict == "PASS" and result in {"FAIL", "BLOCKED"})
+            ):
+                if _intent_resume_blocker(root, active) is not None:
+                    checkpoint = resolve_execution(root, active)
+                else:
+                    checkpoint = {"status": "RESUME", "command": normalized_command}
+            else:
+                checkpoint = resolve_execution(root, active)
             if (
                 checkpoint.get("status") != "RESUME"
                 or checkpoint.get("command") != normalized_command

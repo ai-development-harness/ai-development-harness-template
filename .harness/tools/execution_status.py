@@ -1078,6 +1078,24 @@ def _require_details_budget(value: dict[str, Any] | None) -> None:
         raise ValueError("; ".join(errors))
 
 
+def _control_proposal_errors(value: Any, prefix: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, dict):
+        return [f"{prefix} must be an object"]
+    if set(value) != {"proposalId", "payloadDigest", "command", "result"}:
+        return [f"{prefix} has invalid keys"]
+    if not isinstance(value.get("proposalId"), str) or not value["proposalId"]:
+        return [f"{prefix}.proposalId must be non-empty"]
+    if not isinstance(value.get("payloadDigest"), str) or re.fullmatch(r"[a-f0-9]{64}", value["payloadDigest"]) is None:
+        return [f"{prefix}.payloadDigest must be SHA-256 hex"]
+    if not isinstance(value.get("command"), str) or not value["command"]:
+        return [f"{prefix}.command must be non-empty"]
+    if value.get("result") not in RESULTS:
+        return [f"{prefix}.result is invalid"]
+    return []
+
+
 def _validate_execution_record(
     execution: Any,
     *,
@@ -1249,6 +1267,9 @@ def _validate_execution_record(
     baseline = execution.get("implementationBaseline")
     if baseline is not None:
         errors.extend(_validate_baseline(baseline, f"{prefix}.implementationBaseline"))
+    errors.extend(_control_proposal_errors(
+        execution.get("controlProposal"), f"{prefix}.controlProposal",
+    ))
     return errors
 
 
@@ -1285,6 +1306,9 @@ def _validate_terminal_record(value: Any, prefix: str) -> list[str]:
                 enforce_budget=True,
             )
         )
+    errors.extend(_control_proposal_errors(
+        value.get("controlProposal"), f"{prefix}.controlProposal",
+    ))
     return errors
 
 
@@ -1445,7 +1469,7 @@ def _terminal_from_execution(execution: dict[str, Any]) -> dict[str, Any]:
         # но recent tombstone обязан сохранить этот bounded handoff contract.
         terminal_current["details"] = deepcopy(details)
 
-    return {
+    terminal = {
         "executionId": execution["executionId"],
         "ordinal": execution["ordinal"],
         "rootCommand": execution["rootCommand"],
@@ -1455,6 +1479,9 @@ def _terminal_from_execution(execution: dict[str, Any]) -> dict[str, Any]:
         "completedAt": execution.get("completedAt"),
         "updatedAt": execution.get("updatedAt"),
     }
+    if isinstance(execution.get("controlProposal"), dict):
+        terminal["controlProposal"] = deepcopy(execution["controlProposal"])
+    return terminal
 
 
 def _migrate_status_v1(value: dict[str, Any]) -> dict[str, Any]:
@@ -2680,8 +2707,22 @@ def complete_command(
     current["status"] = "blocked" if result == "BLOCKED" else "complete"
     current["result"] = result
     current["completedAt"] = utc_now()
+    proposal = details.get("controlProposal") if isinstance(details, dict) else None
     if details is not None:
         current["details"] = details
+    if isinstance(proposal, dict):
+        execution["controlProposal"] = {
+            "proposalId": proposal.get("proposalId"),
+            "payloadDigest": proposal.get("payloadDigest"),
+            "command": normalized_command,
+            "result": result,
+        }
+    elif not (
+        isinstance(details, dict)
+        and isinstance(details.get("dispatch"), dict)
+        and details["dispatch"].get("kind") == "deterministic"
+    ):
+        execution.pop("controlProposal", None)
     execution["updatedAt"] = utc_now()
 
     repair_telemetry = _capture_repair_telemetry(root, execution, current, result)
@@ -3075,6 +3116,7 @@ def block_execution(
     *,
     command: str | None = None,
     expected_execution_id: str | None = None,
+    details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     normalized_root = _normalize_root(root, root_command)["rootCommand"]
     status = load_status(root)
@@ -3115,6 +3157,9 @@ def block_execution(
         current["completedAt"] = utc_now()
     elif current.get("status") != "complete":
         raise ValueError("current command must be running or complete to block root execution")
+    if details is not None:
+        _require_details_budget(details)
+        execution["blockedBy"] = deepcopy(details)
     _mark_root_complete(execution, blocked=True)
     save_status(root, status)
     return execution

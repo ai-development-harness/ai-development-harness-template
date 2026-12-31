@@ -2326,6 +2326,20 @@ python3 .harness/tools/harness-dispatch.py start --command "HARNESS RESUME"
 
 CI на Linux выполняет все discoverable self-tests (Python 3.13 и 3.11), Windows — targeted two-clone tests. Подробные инструкции: [PORTABLE_RESUME.md](PORTABLE_RESUME.md).
 
+## Typed Control API / proposal receipts (#394)
+
+**Файлы:** `control_api.py`, `control-api.py`, `control-api-self-test.py`.
+
+**Роль:** versioned JSON stdin/stdout для внешнего Supervisor поверх существующих dispatcher, execution state и canonical writers. API не регистрирует новых canonical команд и не создаёт отдельную state machine.
+
+**Проверки:** envelope/invalid JSON/unknown operation, explicit roots и symlink escape, STEP RUN handoffs, proposal digest collision и stale execution, crash до writer, после reservation/report, до и после state commit, повтор без duplicate immutable report, одинаковые requests в двух процессах, human blockers и полный PLAN → IMPLEMENT → REVIEW → FIX lifecycle.
+
+```bash
+python3 .harness/tools/control-api-self-test.py
+```
+
+Тест входит в общий `run-self-tests.py` и Windows `execution` group. Legacy command-dispatch и reliable-orchestration fault suite остаются обязательными compatibility gates.
+
 ## Operational writer / completion receipt (#314–#318)
 
 `semantic-writer.py` поддерживает `audit-report`, `release-report`, `skill-search-report`, дополнительно к прежним `plan-draft`, `planning-review`, `step-review`. Три новые операции требуют `--execution-id <active-id> --payload-file <local-json-or->`. Формат semantic payload описан в [REPORTING.md](REPORTING.md). Writer заполняет timestamp/H1/YAML по configured project-owned template, использует `create_durable_report()` и вызывает соответствующий `report_contract` validator.
@@ -2347,13 +2361,14 @@ Negative scenarios: missing/wrong receipt, previous executionId, modified file, 
 
 **Файлы:** `windows-ci.py`, `windows_ci.py`, `windows-ci-self-test.py`.
 
-**Роль:** выполнять 17 Windows self-tests тремя непересекающимися группами
+**Роль:** выполнять 20 Windows self-tests семью непересекающимися группами
 на отдельных runners и сохранять итоговый check `Validate Windows boundaries` (#339).
-Группа `execution` включает incremental/environment/high-risk Verification: они проверяют
-Windows 8.3 path aliases на настоящем runner (#376).
+Группа `execution` включает Control API и lifecycle tests; отдельные incremental/manual/high-risk
+Verification jobs проверяют Windows 8.3 path aliases на настоящем runner (#376).
 
 **Когда использовать:** Harness Integrity вызывает reusable `harness-windows-group.yml`
-для `update`, `resume`, `execution`. Финализатор зависит от всех трёх jobs того же SHA.
+для `update`, `resume`, `execution`, `verification`, `incremental`, `manual`, `high-risk`.
+Финализатор зависит от всех семи jobs того же SHA.
 
 **Что проверяет:** полноту и отсутствие дублей набора, код возврата каждого теста,
 непустой полный набор успешных результатов jobs. `failure`, `cancelled`, `skipped`,
@@ -2368,7 +2383,7 @@ python3 .harness/tools/windows-ci.py run --group resume --timeout-seconds 900
 python3 .harness/tools/windows-ci.py finalize
 ```
 
-`run` принимает одну из трёх групп и timeout одного self-test в диапазоне (0, 900].
+`run` принимает одну из семи групп и timeout одного self-test в диапазоне (0, 900].
 Внешний лимит Windows job остаётся 15 минут. `finalize` читает `WINDOWS_NEEDS_JSON`
 из `toJSON(needs)` текущего GitHub Actions run. CLI не выполняет provider mutations.
 
