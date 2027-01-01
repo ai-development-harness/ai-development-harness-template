@@ -24,6 +24,10 @@ def load_runner():
 
 def main() -> int:
     runner = load_runner()
+    hardening = Path("repository-hardening-self-test.py")
+    assert runner.timeout_for(hardening, 120) == 180
+    assert runner.timeout_for(hardening, 240) == 240
+    assert runner.timeout_for(Path("ordinary-self-test.py"), 120) == 120
     with tempfile.TemporaryDirectory(prefix="harness-self-test-runner-") as tmp:
         root = Path(tmp)
         hanging = root / "hanging-self-test.py"
