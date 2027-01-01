@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import ast
 import concurrent.futures
+import hashlib
+import hmac
 import importlib.util
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 import subprocess
@@ -1262,8 +1265,8 @@ def test_planning_review_fault_recovery(root: Path, point: str) -> None:
     assert len(reports) == 1, (point, reports)
 
 
-def start_ready_implementation(root: Path, proposal_prefix: str) -> str:
-    started = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+def start_ready_implementation(root: Path, proposal_prefix: str, **options) -> str:
+    started = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001", **options})
     execution_id = started["executionId"]
     drafted = proposal(root, execution_id, f"{proposal_prefix}-draft", "plan_draft", {
         "implementationPlan": [{
@@ -1352,8 +1355,8 @@ def test_active_receipts_are_not_evicted(root: Path) -> None:
         assert_error(collision, "PROPOSAL_ID_COLLISION")
 
 
-def start_review_handoff(root: Path, prefix: str) -> tuple[str, dict]:
-    execution_id = start_ready_implementation(root, prefix)
+def start_review_handoff(root: Path, prefix: str, **options) -> tuple[str, dict]:
+    execution_id = start_ready_implementation(root, prefix, **options)
     planned = invoke(review_ready_request(root, execution_id, f"{prefix}-ready"))
     assert planned["handoff"]["command"] == "STEP IMPLEMENT STEP-001", planned
     (root / "src").mkdir(exist_ok=True)
@@ -1361,6 +1364,197 @@ def start_review_handoff(root: Path, prefix: str) -> tuple[str, dict]:
     implemented = proposal(root, execution_id, f"{prefix}-implement", "execution_result", {"result": "SUCCESS"})
     assert implemented["handoff"]["command"] == "STEP REVIEW STEP-001", implemented
     return execution_id, implemented
+
+
+def test_host_retry(root: Path) -> None:
+    initial = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001", "reviewMode": "unattended"})
+    blocked = request(root, "BlockExecution", {
+        "executionId": initial["executionId"], "reasonCode": "REQUIRED_CAPABILITY_UNAVAILABLE",
+    })
+    assert blocked["outcome"] == "BLOCKED", blocked
+    retried = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert retried["outcome"] == "SEMANTIC", retried
+    assert_error(request(root, "StartOrResumeStepRun", {
+        "stepId": "STEP-001", "reviewMode": "interactive",
+    }), "REVIEW_MODE_CONFLICT")
+
+
+def test_host_review(root: Path) -> None:
+    execution_id, handoff = start_review_handoff(root, "host", reviewMode="unattended")
+    context = handoff["handoff"]["context"]["deterministic"]
+    covered = {"status": "covered", "evidence": ["Проверены изменения и Verification."]}
+    payload = {
+        "verdict": "pass", "findings": [], "verificationObservations": "PASS",
+        "rationale": "Замечаний нет.",
+        "specializedReviews": {
+            kind: {"status": "pass", "evidence": "Проверено."}
+            for kind in context["specializedReviewGate"]["required"]
+        },
+        "completion": {
+            "disposition": "pass", "findings": [], "rationale": "Проверено.",
+            "coverage": [{"criterion": "Resume is deterministic.", **covered}],
+            "assertions": {key: covered for key in (
+                "plannedScope", "requirementObligations", "specializedObligations",
+            )},
+        },
+    }
+
+    def submit(name="host-review", body=payload):
+        return proposal(root, execution_id, name, "step_review", body)
+
+    if os.name != "posix":
+        assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        return
+    assert_error(submit(), "REVIEW_ATTESTATION_REQUIRED")
+    assert_error(request(root, "StartOrResumeStepRun", {
+        "stepId": "STEP-001", "reviewMode": "interactive",
+    }), "REVIEW_MODE_CONFLICT")
+    for field in ("attestation", "sessionId", "runtimeId", "model"):
+        assert_error(submit("inline-" + field, dict(payload, **{field: "worker"})), "SEMANTIC_FIELD_INVALID")
+    try:
+        write_step_review(root, "STEP-001", payload)
+    except ValueError as exc:
+        assert exc.code == "REVIEW_ATTESTATION_REQUIRED"
+    else:
+        raise AssertionError("Прямой writer обошёл проверку")
+
+    direct = command_dispatch.complete_dispatch(
+        root, "STEP RUN STEP-001", "STEP REVIEW STEP-001", "PASS", execution_id=execution_id,
+    )
+    assert direct["status"] == "BLOCKED", direct
+    assert not list((root / "planning/reviews/STEP-001").glob("REVIEW-*.md"))
+
+
+    inbox = root.parent / "host"
+    inbox.mkdir(mode=0o700)
+    key = os.urandom(32)
+    (inbox / "key").write_bytes(key)
+    (inbox / "key").chmod(0o600)
+    path = inbox / f"{execution_id}.json"
+    revision = context["repositoryRevision"]
+    now = datetime.now(timezone.utc)
+    past = (now - timedelta(minutes=1)).isoformat()
+
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+
+    def envelope():
+        return {
+            "schemaVersion": 1, "attestationId": "att-1", "projectRoot": str(root),
+            "rootExecutionId": execution_id, "executionId": execution_id,
+            "worktreeHash": revision["worktree_hash"], "gitHead": revision["git_head"],
+            "author": {
+                "role": "implementer", "jobId": "job-a", "runtimeId": "codex", "sessionId": "sess-a",
+                "startedAt": past, "finishedAt": past, "proposalId": "host-implement",
+                "proposalSha256": "sha256:" + handoff["receipt"]["payloadDigest"],
+            },
+            "reviewer": {
+                "role": "reviewer", "jobId": "job-r", "runtimeId": "codex", "sessionId": "sess-r",
+                "startedAt": now.isoformat(), "finishedAt": now.isoformat(), "proposalId": "host-review",
+                "proposalSha256": "sha256:" + hashlib.sha256(canonical(payload)).hexdigest(),
+            },
+        }
+
+    def publish(data, *, sign=True):
+        if sign:
+            data["signature"] = hmac.new(key, canonical(data), "sha256").hexdigest()
+        path.write_bytes(canonical(data))
+        path.chmod(0o600)
+
+    with patch("control_api.HOST_INBOX", inbox):
+        for field, value in (
+            ("jobId", "job-a"), ("sessionId", "sess-a"), ("role", "implementer"),
+            ("startedAt", past), ("finishedAt", (now + timedelta(days=1)).isoformat()),
+            ("token", "forbidden"), ("proposalId", "other"),
+        ):
+            data = envelope()
+            data["reviewer"][field] = value
+            publish(data)
+            assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        for field in ("rootExecutionId", "executionId", "projectRoot", "gitHead", "worktreeHash"):
+            publish(dict(envelope(), **{field: "other"}))
+            assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        changed = envelope()
+        changed["reviewer"]["proposalId"] = "changed"
+        publish(changed)
+        assert_error(submit("changed", dict(payload, rationale="Замечаний нет!")), "REVIEW_ATTESTATION_INVALID")
+        changed = envelope()
+        changed["author"]["proposalSha256"] = "sha256:" + "0" * 64
+        publish(changed)
+        assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        publish(dict(envelope(), author=None))
+        assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        publish(envelope(), sign=False)
+        assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        publish(dict(envelope(), signature="0" * 64), sign=False)
+        assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        publish(envelope())
+        # Доверенный host мог задержать передачу подписанного ответа.
+        with patch("control_api.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now + timedelta(minutes=16)
+            assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        path.chmod(0o644)
+        assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        path.chmod(0o600)
+        with patch("control_api.HOST_INBOX", root / ".harness"):
+            assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        assert_error(submit("other"), "REVIEW_ATTESTATION_INVALID")
+        subject = root / "src/runtime.py"
+        original = subject.read_bytes()
+        subject.write_bytes(original + b"\n")
+        assert_error(submit(), "SEMANTIC_ARTIFACT_BLOCKED")
+        subject.write_bytes(original)
+        assert not list((root / "planning/reviews/STEP-001").glob("REVIEW-*.md"))
+        # После резервирования до записи файла хост вправе провести
+        # повторное review, если предыдущая подпись уже устарела.
+        try:
+            with patch.object(control_api.ProposalLedger, "reserve", crash_after("reserve")):
+                submit()
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError("Не воспроизведён сбой до записи staging")
+        with patch("control_api.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now + timedelta(minutes=16)
+            assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        now = datetime.now(timezone.utc)
+        publish(envelope())
+        # Сбой между публикацией и возвратом writer. При заполнении ledger
+        # незавершённая резервация не должна потерять имя первого отчёта.
+        for fault in (
+            patch("document_contract.os.link", side_effect=KeyboardInterrupt),
+            patch.object(control_api.ProposalLedger, "confirm", crash_after("confirm")),
+        ):
+            try:
+                with fault:
+                    submitted = submit()
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError(("Не дошли до точки сбоя", submitted))
+        # Одного файла без зафиксированного writer proof недостаточно для resume.
+        active = load_status(root)["executions"][0]
+        decision = command_dispatch.resolve_execution(root, active, mutate=False)
+        assert decision["status"] == "RESUME", decision
+        publish(dict(envelope(), attestationId="replacement"))
+        assert_error(submit(), "REVIEW_ATTESTATION_INVALID")
+        publish(envelope())
+        with patch("control_api.MAX_PROPOSAL_RECEIPTS", 5):
+            for i in range(6):
+                assert_error(submit(f"other-{i}"), "REVIEW_ATTESTATION_INVALID")
+        # После публикации восстанавливаем строго принятые байты даже
+        # при длительной недоступности процесса.
+        with patch("control_api.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now + timedelta(minutes=16)
+            result = submit()
+        assert result["outcome"] == "DONE" and result["writer"]["completionResult"] == "PASS", result
+        path.unlink()
+        assert submit()["receipt"]["reused"]
+    report, = (root / "planning/reviews/STEP-001").glob("REVIEW-*.md")
+    content = report.read_text(encoding="utf-8")
+    assert "host_review_proof:" in content
+    for private in ("sess-a", "sess-r", "job-a", "job-r"):
+        assert private not in content and private not in str(load_status(root))
 
 
 def test_review_completion_blocked(root: Path) -> None:
@@ -1684,11 +1878,17 @@ def main() -> int:
         fixture(root)
         step_fixture(root)
         test_step_review_fault_recovery(root)
+    with tempfile.TemporaryDirectory(prefix="control-api-host-") as tmp:
+        root = Path(tmp).resolve() / "project"
+        fixture(root)
+        step_fixture(root)
+        test_host_review(root)
     for scenario in (
         test_foreign_block_after_completion,
         test_foreign_block_intermediate_completion,
         test_active_receipts_are_not_evicted,
         test_rejected_completion_is_not_cached,
+        test_host_retry,
         test_review_completion_blocked,
         test_stale_proof_after_legacy_completion,
         test_review_completion_checks_intent_drift,

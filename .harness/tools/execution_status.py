@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from functools import wraps
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -83,7 +84,7 @@ from progress_guard import (
 )
 from review_findings import FindingContractError, latest_structured_findings
 from review_contract import latest_review as latest_valid_review
-from review_contract import worktree_mutation_snapshot
+from review_contract import repository_revision, worktree_mutation_snapshot
 from side_effect_recovery import checkpoint as build_side_effect_checkpoint
 from side_effect_recovery import validate_checkpoint as validate_side_effect_checkpoint
 
@@ -1175,6 +1176,10 @@ def _validate_execution_record(
             or ordinal < 1
         ):
             errors.append(f"{prefix}: ordinal must be >= 1")
+    if execution.get("reviewMode", "interactive") not in ("interactive", "unattended"):
+        errors.append(f"{prefix}: invalid reviewMode")
+    if "authorCommit" in execution:
+        errors.extend(_details_errors(execution["authorCommit"], prefix=f"{prefix}.authorCommit", enforce_budget=True))
     if execution.get("mode") not in EXECUTION_MODES:
         errors.append(f"{prefix}: invalid mode")
     if execution.get("status") not in allowed_statuses:
@@ -2297,6 +2302,7 @@ def start_execution(
     root: Path,
     raw_command: str,
     *,
+    review_mode: str = "interactive",
     require_fresh_clone: bool = False,
     expected_git_head: str | None = None,
 ) -> dict[str, Any]:
@@ -2407,6 +2413,8 @@ def start_execution(
         "completedAt": None,
         "updatedAt": now,
     }
+    if review_mode == "unattended":
+        execution["reviewMode"] = review_mode
     baseline = _baseline_for_new_command(
         root,
         status,
@@ -2766,10 +2774,23 @@ def complete_command(
     if current.get("status") != "running":
         raise ValueError("current command is not running")
 
+    proposal = details.get("controlProposal") if isinstance(details, dict) else None
+    if execution.get("reviewMode") == "unattended" and result != "BLOCKED":
+        operation = normalize_single_command(root, normalized_command).get("operation")
+        if operation in {"IMPLEMENT", "FIX"}:
+            if not isinstance(proposal, dict):
+                raise ValueError("Для unattended требуется предложение автора через Control API")
+            execution["authorCommit"] = {
+                "revision": repository_revision(root),
+                "committedAt": datetime.now(timezone.utc).isoformat(),
+            }
+        if operation == "REVIEW":
+            report = current["context"].get("reviewReport", {})
+            if report.get("completionResult") != result or not _attested_report(root, execution, report):
+                raise ValueError("Для unattended требуется подтверждённый REVIEW этой execution")
     current["status"] = "blocked" if result == "BLOCKED" else "complete"
     current["result"] = result
     current["completedAt"] = utc_now()
-    proposal = details.get("controlProposal") if isinstance(details, dict) else None
     if details is not None:
         current["details"] = details
     if isinstance(proposal, dict):
@@ -3561,6 +3582,16 @@ def portable_plan_recheck_proven(
         return False
 
 
+def _attested_report(root: Path, execution: dict[str, Any], review: dict[str, Any]) -> bool:
+    """Чужой или подменённый durable report не закрывает unattended REVIEW."""
+    record = execution["current"]["context"].get("reviewReport", {})
+    if not record.get("hostProof") or record.get("path") != review.get("path"):
+        return False
+    path = root / record["path"]
+    return (not path.is_symlink() and path.is_file()
+            and hashlib.sha256(path.read_bytes()).hexdigest() == record["sha256"])
+
+
 def _durable_recovery_result(
     root: Path,
     execution: dict[str, Any],
@@ -3596,6 +3627,12 @@ def _durable_recovery_result(
         baseline = current.get("context", {}).get("reviewReportBefore")
         if target:
             review = latest_review(root, target, require_current_revision=True)
+            if execution.get("reviewMode") == "unattended":
+                latest = latest_review(root, target)
+                if not latest or not _attested_report(root, execution, latest):
+                    return None
+                if review and review["path"] != latest["path"]:
+                    return None
             if review is not None and review.get("path") != baseline:
                 verdict = review.get("verdict")
                 if verdict in {"FAIL", "BLOCKED"}:
@@ -3752,6 +3789,7 @@ def _completed_step_recovery(root: Path, execution: dict[str, Any]) -> dict[str,
             and review.get("verdict") == "PASS"
             and review.get("completionResult") == "PASS"
             and reviewed_subject_current
+            and (execution.get("reviewMode") != "unattended" or _attested_report(root, execution, review))
         )
     except (OSError, ValueError, KeyError, TypeError) as exc:
         blocker["details"] = {"proofError": str(exc)}
@@ -4286,6 +4324,14 @@ def review_expectation_for_step(
             raise ValueError(
                 f"active STEP REVIEW {execution.get('executionId')} has no stamped expectation"
             )
+        if execution.get("reviewMode") == "unattended":
+            expectation = {
+                **expectation,
+                "reviewMode": "unattended",
+                "executionId": execution["executionId"],
+                "authorCommit": execution.get("authorCommit"),
+                "authorProposal": execution.get("controlProposal"),
+            }
         matches.append(expectation)
 
     if len(matches) > 1:

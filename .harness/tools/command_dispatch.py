@@ -1001,6 +1001,7 @@ def start_dispatch(
     root: Path,
     raw_command: str,
     *,
+    review_mode: str = "interactive",
     require_fresh_clone: bool = False,
     expected_git_head: str | None = None,
 ) -> dict[str, Any]:
@@ -1101,7 +1102,7 @@ def start_dispatch(
 
     try:
         execution = start_execution(
-            root, raw_command,
+            root, raw_command, review_mode=review_mode,
             require_fresh_clone=require_fresh_clone,
             expected_git_head=expected_git_head,
         )
