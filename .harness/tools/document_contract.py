@@ -206,7 +206,8 @@ def _create_owned_report(
         return None
     created_at = instant.isoformat(timespec="seconds").replace("+00:00", "Z")
     data = content_factory(created_at).encode("utf-8")
-    staging = path.with_name(f".{path.name}.{secrets.token_hex(8)}.staging")
+    staging_directory = getattr(ledger, "staging_directory", path.parent)
+    staging = staging_directory / f".{path.name}.{secrets.token_hex(8)}.staging"
     ledger.reserve(path, staging, hashlib.sha256(data).hexdigest())
     # При исключении на любом шаге staging не удаляется здесь: он уже в journal,
     # и rollback использует его как доказательство владения, затем удаляет.

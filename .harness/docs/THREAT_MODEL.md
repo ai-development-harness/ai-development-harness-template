@@ -114,6 +114,12 @@ Review/audit/release reports и `## Evidence` пишут deterministic writers, 
 
 Граница: агент или пользователь с shell-доступом к рабочему дереву технически может вручную создать синтаксически валидный artifact, включая `specialized_reviews` с произвольным evidence. Harness gates защищают от случайного и небрежного обхода и от несогласованного state, но не доказывают, кто написал файл. Независимость review и provenance durable history обеспечиваются снаружи — review Pull Request, CODEOWNERS и branch protection.
 
+### Канал подтверждения REVIEW
+
+Для [unattended REVIEW](EXECUTION_PROTOCOL.md#подтверждение-независимого-step-review-хостом) Supervisor и доверенный Core на POSIX используют каталог `/run/ai-development-harness` с режимом 0700 вне проекта. В нём размещаются `key` (32 случайных байта) и `<executionId>.json` (один заменяемый файл на RUN). Оба файла должны быть обычными, с режимом 0600, без дополнительных жёстких ссылок. Владелец каталога и файлов совпадает с effective UID Core. Символьные ссылки запрещены. Supervisor удаляет подтверждение после получения receipt. На платформе без этого канала unattended REVIEW закрыт.
+
+Хост обязан изолировать worker и недоверенные команды проекта, включая Verification, от ключа, канала, исполняемого Core и его operational state. Запускать код из изменяемого worker checkout с доступом к ключу опасно. Одних прав 0600 при общем UID и общем файловом пространстве недостаточно. Путь и ключ не передаются через request или окружение worker. Core сверяет подписанные факты запуска и текущую ревизию. Контроль прав reviewer на запись, достоверность сведений провайдера и защита самого Supervisor остаются обязанностью хоста.
+
 ### Legacy completion baseline
 
 `legacy_completed_steps` в migration report — одноразовый compatibility proof для истории до контракта immutable review. Он создаётся только migration flow для STEP, мигрированных из legacy формата, и виден в diff того же PR. Harness не защищает от сознательно подделанного migration report (как и от подделанного review report): защитой служит review PR. Невалидный report отвергается целиком, partial allowlist не выдаётся.

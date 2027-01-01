@@ -99,6 +99,26 @@ Writer и последующий completion/resolution выполняются п
 
 `SubmitHumanInput` принимает exact `executionId`, `blockerId` и строковый `answer`; при непустом `choices` ответ обязан входить в список. Успешный вызов возобновляет тот же execution и добавляет ответ только в следующий handoff. Повтор тех же canonical bytes идемпотентен; другой execution, сменившийся blocker или другой ответ на старый blocker получает `STALE_HUMAN_INPUT`. Перед продолжением Core повторно применяет Intent Basis и progress guards, поэтому изменение REQ/ADR/STEP/OQ или Ready plan возвращает свежий typed blocker вместо молчаливого обновления basis. `external_effect_ambiguous`, `policy_forbidden` и `unrecoverable_state` нельзя продолжить ответом или автоматическим новым unattended RUN.
 
+#### Подтверждение независимого STEP REVIEW хостом
+
+`StartOrResumeStepRun.input.reviewMode` принимает `interactive` (по умолчанию для нового запуска) или `unattended`. В первом режиме действует прежняя процедура независимого review. Во втором каждое REVIEW после IMPLEMENT или FIX требует подтверждения Supervisor. Режим хранится в execution, не участвует в fingerprints плана и не меняет planning review. Повтор без параметра сохраняет режим. Попытка сменить его в активном RUN или ослабить при повторе заблокированного RUN даёт `REVIEW_MODE_CONFLICT`.
+
+Доверенный Supervisor дожидается принятия `execution_result` автора и handoff REVIEW. Только затем он запускает отдельную сессию reviewer. Перед подачей `step_review` он атомарно публикует в [защищённом канале](THREAT_MODEL.md#канал-подтверждения-review) один JSON до 16 KiB с общей подписью обеих записей. Контракт закрытый.
+
+| Поля | Источник |
+| --- | --- |
+| `schemaVersion`, `attestationId`, `projectRoot` | Число 1, уникальный ID хоста, реальный абсолютный корень |
+| `executionId`, `rootExecutionId` | В v1 оба равны ID текущего RUN |
+| `gitHead`, `worktreeHash` | `context.deterministic.repositoryRevision.git_head/worktree_hash` из handoff REVIEW, включая возможный null |
+| `author`, `reviewer` | Объекты с одинаковым набором полей, описанным ниже |
+| `signature` | HMAC-SHA256 всего объекта без этого поля, lowercase hex |
+
+Каждая запись содержит `role` (`implementer` для IMPLEMENT/FIX или `reviewer`), `jobId`, `sessionId`, `runtimeId`, `startedAt`, `finishedAt`, `proposalId` и `proposalSha256`. ID соответствуют `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`. Обе пары job и session должны различаться. Время задаётся ISO 8601 с часовым поясом. Завершение работы автора предшествует фиксации его предложения. Reviewer начинает строго позже фиксации, заканчивает не в будущем и не более чем за 15 минут до приёма подтверждения.
+
+Для автора `proposalSha256` равен `sha256:` плюс `receipt.payloadDigest` принятого предложения. Для reviewer это `sha256:` плюс hex SHA-256 канонического `input.payload`. И подпись, и digest используют UTF-8 без перевода строки по правилам Python `json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))`. Хост получает идентификаторы из собственного запуска. Worker не передаёт эти данные в payload. В REVIEW попадает только `host_review_proof` с digest подписанных данных. Повтор того же proposal использует сохранённый receipt.
+
+Отсутствие канала или обязательного подтверждения даёт `REVIEW_ATTESTATION_REQUIRED`, нарушение формата, подписи, полномочий, времени или привязки — `REVIEW_ATTESTATION_INVALID`. Оба кода относятся к происхождению REVIEW. Физическую изоляцию процесса обеспечивает хост.
+
 ### 0.4. Цепочки
 
 Оператор `>` разрешён только внутри одной CTS domain. Вся цепочка валидируется до первого segment. Следующий segment запускается только если фактический result предыдущего входит в `onPreviousResult` edge и runtime preconditions доказаны.

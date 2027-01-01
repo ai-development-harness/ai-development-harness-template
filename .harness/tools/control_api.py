@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import stat
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from command_dispatch import _dispatch_running, _semantic_handoff, _terminal, complete_dispatch, resume_dispatch, route_command, start_dispatch
@@ -21,6 +23,8 @@ from execution_status import (
     load_status,
     resume_human_execution,
 )
+from document_contract import parse_utc_timestamp
+from side_effect_recovery import _secret_key_paths
 from operational_reports import write_operational_report
 from semantic_artifacts import write_plan_draft, write_planning_review, write_step_review
 from planning_contract import mutation_scope_issues, read_task
@@ -539,6 +543,9 @@ _REASON_KIND_GROUPS = {
         "SOURCE_VERIFICATION_POLICY_CHANGED",
     },
     "policy_forbidden": {
+        "REVIEW_MODE_CONFLICT",
+        "REVIEW_ATTESTATION_REQUIRED",
+        "REVIEW_ATTESTATION_INVALID",
         "BLOCKER_NOT_RESUMABLE",
         "BLOCKER_RETRY_FORBIDDEN",
         "CANONICAL_WRITER_REQUIRED",
@@ -924,6 +931,9 @@ def _start_step_run(root: Path, value: dict[str, Any]) -> dict[str, Any]:
     step_id = value.get("stepId")
     if not isinstance(step_id, str) or re.fullmatch(r"STEP-\d{3,}", step_id) is None:
         raise ControlApiError("STEP_ID_INVALID", "stepId must be STEP-NNN")
+    mode = value.get("reviewMode", "interactive")
+    if mode not in ("interactive", "unattended"):
+        raise ControlApiError("INVALID_INPUT", "reviewMode must be interactive or unattended")
     scope_issues = mutation_scope_issues(root, read_task(root, step_id), required=True)
     if scope_issues:
         raise ControlApiError(
@@ -959,10 +969,16 @@ def _start_step_run(root: Path, value: dict[str, Any]) -> dict[str, Any]:
                     details={"blocker": blocker},
                     blocker=blocker,
                 )
-        resuming = any(
-            item.get("rootCommand") == f"STEP RUN {step_id}" and item.get("status") == "running"
-            for item in status.get("executions", [])
-        )
+        resuming = next((
+            item for item in status.get("executions", [])
+            if item.get("rootCommand") == f"STEP RUN {step_id}" and item.get("status") == "running"
+        ), None)
+        previous = resuming or blocked
+        if previous:
+            previous_mode = previous.get("reviewMode", "interactive")
+            mode = value.get("reviewMode", previous_mode)
+            if mode != previous_mode and (resuming or previous_mode == "unattended"):
+                raise ControlApiError("REVIEW_MODE_CONFLICT", "Нельзя менять режим активного RUN или ослаблять его при retry")
         snapshot = worktree_mutation_snapshot(root)
         if not resuming and mutation_snapshot_is_dirty(snapshot) and value.get("inputSnapshot") != snapshot:
             raise ControlApiError(
@@ -972,7 +988,7 @@ def _start_step_run(root: Path, value: dict[str, Any]) -> dict[str, Any]:
                 requires_human=True,
                 details={"remediation": "Получи inputSnapshot через GetProjectContext, проверь его и передай в StartOrResumeStepRun"},
             )
-        return _dispatch_result("StartOrResumeStepRun", start_command(root, f"STEP RUN {step_id}"))
+        return _dispatch_result("StartOrResumeStepRun", start_command(root, f"STEP RUN {step_id}", review_mode=mode))
 
 
 def _current_handoff(root: Path, value: dict[str, Any]) -> dict[str, Any]:
@@ -1012,7 +1028,7 @@ def _save_receipt(root: Path, receipt: dict[str, Any]) -> None:
                     continue
                 if (
                     value.get("executionId") not in active_execution_ids
-                    or value.get("state") == "accepted"
+                    or (value.get("state") == "accepted" and not value.get("artifact"))
                 ):
                     completed.append(candidate)
             completed.sort(key=lambda item: item.stat().st_mtime_ns)
@@ -1093,10 +1109,124 @@ def _proposal_error(
     return response
 
 
+# Адрес канала задаёт доверенная установка, никогда request, HOME или workspace.
+HOST_INBOX = Path("/run/ai-development-harness")
+
+
+def _host_file(name: str, limit: int) -> bytes:
+    fd = os.open(HOST_INBOX / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise ValueError("Небезопасный файл подтверждения")
+        data = stream.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("Превышен размер подтверждения")
+        return data
+
+
+def _host_pair(root: Path, execution_id: str) -> dict[str, Any]:
+    if os.name != "posix" or not re.fullmatch(r"exec-[a-f0-9]{32}", execution_id):
+        raise ValueError("Локальный канал недоступен")
+    if HOST_INBOX.resolve() != HOST_INBOX or HOST_INBOX.is_relative_to(root):
+        raise ValueError("Канал внутри проекта или через symlink")
+    info = HOST_INBOX.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError("Небезопасный каталог подтверждений")
+    key = _host_file("key", 32)
+    data = json.loads(_host_file(f"{execution_id}.json", MAX_DETAILS_BYTES))
+    if len(key) != 32 or not isinstance(data, dict) or _secret_key_paths(data):
+        raise ValueError("Некорректный формат подтверждения")
+    signature = data.pop("signature", None)
+    if not isinstance(signature, str) or not hmac.compare_digest(
+        hmac.new(key, _compact_json(data), "sha256").hexdigest(), signature,
+    ):
+        raise ValueError("Нет действительной подписи")
+    return data
+
+
+def _review_proof(
+    root: Path, expectation: dict[str, Any], receipt: dict[str, Any], payload: dict[str, Any],
+) -> str:
+    """Одна подпись связывает обе сессии, принятый IMPLEMENT/FIX и точные байты REVIEW."""
+    invalid = ControlApiError(
+        "REVIEW_ATTESTATION_INVALID", "Не подтверждено происхождение независимого REVIEW", category="security",
+    )
+    execution_id = expectation["executionId"]
+    try:
+        pair = _host_pair(root, execution_id)
+        proof = "sha256:" + hashlib.sha256(_compact_json(pair)).hexdigest()
+        author = pair.pop("author")
+        reviewer = pair.pop("reviewer")
+        committed = expectation["authorCommit"]
+        proposal = expectation["authorProposal"]
+        revision = expectation["repositoryRevision"]
+        for job in (author, reviewer):
+            for field in ("jobId", "sessionId", "runtimeId"):
+                if not PROPOSAL_ID_RE.fullmatch(job[field]):
+                    raise invalid
+            if set(job) != {"jobId", "sessionId", "runtimeId", "role", "startedAt", "finishedAt",
+                            "proposalId", "proposalSha256"}:
+                raise invalid
+        if (receipt["executionId"] != execution_id or not PROPOSAL_ID_RE.fullmatch(pair["attestationId"])
+                or type(pair["schemaVersion"]) is not int or pair != {
+                    "schemaVersion": 1, "attestationId": pair["attestationId"], "projectRoot": str(root),
+                    "executionId": execution_id, "rootExecutionId": execution_id,
+                    "worktreeHash": revision["worktree_hash"], "gitHead": revision["git_head"],
+                } or committed["revision"] != revision):
+            raise invalid
+        if (author["role"] != "implementer" or reviewer["role"] != "reviewer"
+                or author["jobId"] == reviewer["jobId"] or author["sessionId"] == reviewer["sessionId"]
+                or author["proposalId"] != proposal["proposalId"]
+                or author["proposalSha256"] != "sha256:" + proposal["payloadDigest"]
+                or reviewer["proposalId"] != receipt["proposalId"]
+                or reviewer["proposalSha256"] != "sha256:" + hashlib.sha256(_compact_json(payload)).hexdigest()):
+            raise invalid
+        now = datetime.now(timezone.utc)
+        finished = parse_utc_timestamp(reviewer["finishedAt"])
+        if not (parse_utc_timestamp(author["startedAt"]) <= parse_utc_timestamp(author["finishedAt"])
+                <= parse_utc_timestamp(committed["committedAt"]) < parse_utc_timestamp(reviewer["startedAt"])
+                <= finished <= now):
+            raise invalid
+        # Свежесть проверяется при первом принятии. При восстановлении
+        # уже записанных байтов обязателен тот же подписанный proof.
+        if receipt.get("artifact"):
+            if receipt.get("hostProof") != proof:
+                raise invalid
+        elif now - finished > timedelta(minutes=15):
+            raise invalid
+    except FileNotFoundError as exc:
+        raise ControlApiError(
+            "REVIEW_ATTESTATION_REQUIRED", "Требуется подтверждение хоста для независимого REVIEW", category="security",
+        ) from exc
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+        raise invalid from exc
+    return proof
+
+
 class ProposalLedger:
     def __init__(self, root: Path, receipt: dict[str, Any]) -> None:
         self.root = root
         self.receipt = receipt
+
+    def review_proof(self, expectation: dict[str, Any], payload: dict[str, Any]) -> str:
+        artifact = self.receipt.get("artifact")
+        if artifact:
+            path = self._stored_path(artifact["path"])
+            staging = self._stored_path(artifact["staging"])
+            # До первой записи байтов резервацию можно повторить с новой
+            # сессией. Подтверждённая публикация не создаётся заново.
+            if not os.path.lexists(path) and not os.path.lexists(staging):
+                if "inode" in artifact:
+                    raise ControlApiError("PROPOSAL_ARTIFACT_CHANGED", "Опубликованный REVIEW отсутствует")
+                self.release(path)
+        proof = _review_proof(self.root, expectation, self.receipt, payload)
+        self.receipt["hostProof"] = proof
+        # При сбое до или после os.link временный файл не должен менять
+        # stamped revision и состав обязательных reviewers при повторе.
+        self.staging_directory = _receipt_path(self.root, self.receipt["proposalId"]).parent
+        return proof
 
     def _relative(self, path: Path) -> str:
         try:

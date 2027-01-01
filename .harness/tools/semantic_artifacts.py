@@ -32,6 +32,7 @@ from document_contract import (
 from execution_status import (
     active_execution_for_command,
     execution_state_lock,
+    execution_state_mutation,
     implementation_baseline_for_step,
     record_review_report,
     review_expectation_for_step,
@@ -716,6 +717,7 @@ def _render_findings(findings: list[dict[str, Any]]) -> str:
             chunks.append("")
     return "\n".join(chunks).strip()
 
+@execution_state_mutation
 def write_step_review(
     root: Path, step_id: str, payload: Any, *, ledger: Any = None,
 ) -> dict[str, Any]:
@@ -771,6 +773,14 @@ def write_step_review(
             "STEP REVIEW gate basis changed after semantic handoff"
         )
 
+    proof = None
+    if expectation.get("reviewMode") == "unattended":
+        if ledger is None:
+            raise SemanticArtifactError(
+                "Для unattended REVIEW требуется Control API и подтверждение хоста",
+                code="REVIEW_ATTESTATION_REQUIRED",
+            )
+        proof = ledger.review_proof(expectation, payload)
     specialized = _specialized_meta(gate, data["specializedReviews"])
     _validate_specialized_verdict(data["verdict"], specialized)
     convergence: dict[str, Any] | None = None
@@ -808,6 +818,8 @@ def write_step_review(
             "verification_status": generated_verification_status(read_task(root, step_id)),
             "specialized_reviews": specialized,
         }
+        if proof:
+            frontmatter["host_review_proof"] = proof
         if dependency_basis is not None:
             frontmatter["dependency_completion_basis"] = dependency_basis
         if convergence is not None:
@@ -908,10 +920,15 @@ def write_step_review(
                 "verdict": data["verdict"],
                 "reviewedRevision": revision,
                 "gateBasis": gate["basis"],
+                **({"hostProof": proof, "completionResult": (
+                    convergence["completionResult"] if convergence else data["verdict"].upper()
+                )} if proof else {}),
             },
         )
     except (OSError, ValueError):
         provenance_recorded = False
+    if proof and not provenance_recorded:
+        raise SemanticArtifactError("Не удалось сохранить подтверждение REVIEW")
     clear_scope(root, step_id)
     result = {
         "schemaVersion": 1,
