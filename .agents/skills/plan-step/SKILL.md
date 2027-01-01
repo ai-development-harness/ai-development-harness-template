@@ -4,7 +4,7 @@ description: Produce, independently review, fingerprint and persist a concrete i
 ---
 # plan-step
 
-Используй для `STEP PLAN STEP-NNN`. Планируй just-in-time: обычный следующий шаг — `STEP NEXT` → `STEP RUN STEP-NNN`, а не пакет PLAN для далёких задач. Старый Ready stamp после изменения semantic inputs не является evidence: нужен новый PLAN и independent review. Production code, STEP frontmatter, canonical Markdown, timestamps и fingerprints вручную не меняй и не вычисляй. Human-readable prose пиши на `language.documentation` с fallback на `language.default`.
+Используй для `STEP PLAN STEP-NNN`. Планируй just-in-time: обычный следующий шаг — `STEP NEXT` → `STEP RUN STEP-NNN`, а не пакет PLAN для далёких задач. Старый Ready stamp после изменения semantic inputs не является evidence: нужен новый PLAN с актуальными requiredGates. Production code, STEP frontmatter, canonical Markdown, timestamps и fingerprints вручную не меняй и не вычисляй. Human-readable prose пиши на `language.documentation` с fallback на `language.default`.
 
 Используй только dispatcher `context`: `contextContract.required` задаёт минимальные artifacts/sections, `readPaths` не требует чтения файлов целиком. Expansion нужен только с material reason; `.harness/tools/**` в обычный semantic context не входит. Перечисленные CRP leaves и active Project Principles применяй к STEP, каталоги не сканируй. Blocking PRN без approved deviation блокирует Ready, advisory — нет. `contextReuse` — только навигация по source-pinned источникам, не proof; stale summary перепроверь. Active legacy Execution Status после update сначала требует `PROJECT RECONCILE`.
 
@@ -29,7 +29,7 @@ Blocking `NEEDS_INPUT`/`BLOCKED` останавливает PLAN. Ответ п�
 
 **Evidence Gate действует уже на стадии PLAN.** Новый failure/security/edge scenario без explicit contract или reproduced project evidence — hypothesis. Проверь необходимые preconditions и, если практично, самый дешёвый опровергающий эксперимент. До confirmation hypothesis порождает только bounded proof/falsification obligation в Verification/plan. Нельзя превращать её в production mutation, regression/security test, hardening, ADR/OQ/prerequisite или blocker. Framework capability не доказывает project reachability. Опровергнутую hypothesis отбрось; подтверждённую учитывай в пределах contract.
 
-При cross-module/service, persistence/migration, public API/protocol, security, async/distributed state, plugin или critical compatibility выполни bounded `codebase-grounding` на том же context и привлеки read-only `architect`. Architect ищет missing decision, hidden coupling и incompatible boundary, но не строит plan. Неприменимые architecture dimensions не создают требований. Нерешённое durable decision требует ADR/OQ/prerequisite до Ready.
+При `deterministic.requiredGates.architectReview=true` или cross-module/service, persistence/migration, public API/protocol, security, async/distributed state, plugin или critical compatibility выполни bounded `codebase-grounding` на том же context и привлеки read-only `architect`. Architect ищет missing decision, hidden coupling и incompatible boundary, но не строит plan. Неприменимые architecture dimensions не создают требований. Нерешённое durable decision требует ADR/OQ/prerequisite до Ready.
 
 Запусти:
 
@@ -68,7 +68,7 @@ Optional `executionGroups` добавляй только при полезной
 python3 .harness/tools/semantic-writer.py plan-draft STEP-NNN --payload-file '<local-json-or->'
 ```
 
-Writer валидирует payload, заменяет Implementation plan/Verification, переводит plan в draft и возвращает exact basis/hashes. Исправляй только указанные поля payload; canonical STEP вручную не редактируй.
+Для light укажи в `files` точные пути из STEP. Явный strict/High-Rigor требует `rigor: strict` в контракте до PLAN. Writer проверяет payload и возвращает fingerprints и `requiredGates`. При `planStatus=ready` и `completionResult=SUCCESS` заверши PLAN через dispatcher. Для draft выполни раздел 4.
 
 ## 4. Независимый planning review
 

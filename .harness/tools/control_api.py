@@ -1094,10 +1094,11 @@ def _proposal_error(
     message: str,
     *,
     retryable: bool,
+    details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     response = _error(
         "SubmitSemanticProposal", code, message,
-        category="state", retryable=retryable,
+        category="state", retryable=retryable, details=details,
     )
     response["executionId"] = receipt.get("executionId")
     response["receipt"] = {
@@ -1560,6 +1561,8 @@ def _submit_proposal(root: Path, value: dict[str, Any]) -> dict[str, Any]:
                     str(raw.get("reasonCode") or "EXECUTION_COMPLETE_BLOCKED"),
                     str(raw.get("message") or "completion was rejected without a state commit"),
                     retryable=True,
+                    details={"requiredGates": raw["details"]["requiredGates"]}
+                    if "requiredGates" in (raw.get("details") or {}) else None,
                 )
             return _proposal_error(
                 receipt,

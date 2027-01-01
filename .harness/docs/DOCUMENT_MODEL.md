@@ -139,15 +139,17 @@ SHA-256 нормализованного текста `Implementation plan`.
 
 ### planning-review
 
-Каждый PLAN проходит отдельный independent semantic review. Durable report хранит exact `context_basis` + `plan_content_hash`.
+По умолчанию PLAN проходит отдельный independent semantic review. Durable report хранит exact `context_basis` + `plan_content_hash`.
 
-Только matching `verdict: pass` разрешает `stamp-plan`, который записывает:
+В этом пути matching `verdict: pass` разрешает `stamp-plan`, который записывает:
 
 - `plan.status: ready`;
 - revision;
 - context/content hashes;
 - reviewed report;
 - timestamp.
+
+Для локального light bugfix при `requiredGates.planningReview=false` Core сам переводит `plan-draft` в Ready с обоими fingerprints, `plan.rigor: light` и `reviewed_report: null`. Portable recheck всегда требует независимый PASS.
 
 ## Completion proofs dependencies
 
@@ -281,7 +283,7 @@ STEP ADD
 
 STEP PLAN
   → implementation plan
-  → independent planning-review
+  → independent planning-review либо локальный light-путь Core
   → Ready fingerprints
 
 STEP IMPLEMENT

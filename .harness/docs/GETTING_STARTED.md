@@ -177,7 +177,7 @@ Planning:
 STEP PLAN STEP-001
 ```
 
-Каждый PLAN после contract consistency выполняет architecture completeness pass. Architecture-sensitive STEP обязан пройти отдельный read-only architect pass до сохранения draft. Затем independent planning-review adversarially проверяет plan. Только matching semantic PASS + exact `context_basis` + `plan_content_hash` позволяют сделать plan Ready.
+Каждый PLAN после contract consistency выполняет architecture completeness pass. Architecture-sensitive STEP обязан пройти отдельный read-only architect pass до сохранения draft. По умолчанию затем independent planning-review adversarially проверяет plan, и matching semantic PASS + exact `context_basis` + `plan_content_hash` позволяют сделать plan Ready. Для локального light bugfix при `requiredGates.planningReview=false` Core сам ставит Ready из `plan-draft` с обоими fingerprints, `plan.rigor: light` и `reviewed_report: null`. Portable recheck всегда требует независимый PASS.
 
 Реализация:
 

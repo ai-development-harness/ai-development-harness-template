@@ -162,7 +162,7 @@ Verification отсутствуют и не могут быть подменен
 
 ## Граница текущего этапа
 
-**#301: ограниченное переносимое продолжение.** При наличии local resumable execution она всегда имеет приоритет. Повреждённый/утраченный local checkpoint и имеющаяся local history не могут быть обойдены portable fallback. Если в чистом клоне есть ровно один Git-published handoff с актуальным Ready plan и matching independent planning review, `HARNESS RESUME` создаёт **новую локальную STEP PLAN invocation** через штатный dispatcher/CTS. Это повторная смысловая проверка контракта, а не утверждение о выполненном IMPLEMENT.
+**#301: ограниченное переносимое продолжение.** При наличии local resumable execution она всегда имеет приоритет. Повреждённый/утраченный local checkpoint и имеющаяся local history не могут быть обойдены portable fallback. Если в чистом клоне есть ровно один Git-published handoff с актуальным Ready plan и подтверждением по политике STEP, `HARNESS RESUME` создаёт **новую локальную STEP PLAN invocation** через штатный dispatcher/CTS. Это повторная смысловая проверка контракта, а не утверждение о выполненном IMPLEMENT.
 
 Если есть несколько in_progress STEP, изменённый Git/контракт, неподтверждённый план, конфликтующий handoff или любое сомнение — BLOCKED. Нельзя автоматически повторять Git COMMIT/PUSH/PR, UPDATE и другие side effects. Модель и её session handle в checkpoint не входят. Для работы после PLAN агент должен проверить опубликованный код, фактические доказательства и заново выполнить необходимые локальные Verification gates.
 
@@ -183,10 +183,10 @@ Verification отсутствуют и не могут быть подменен
 
 ### Откуда берётся SUCCESS после portable re-plan
 
-Git уже содержит `Ready` и прежний `PLAN-REVIEW`. Они подтверждают только
+Git уже содержит `Ready` и подтверждение исходного PLAN. Они подтверждают только
 состояние **до** новой локальной invocation. Когда portable `HARNESS RESUME`
 запускает `STEP PLAN`, Execution Status сохраняет `plan.revision` и путь
-`plan.reviewed_report` до semantic работы. Старый review не может закрыть новую
+`plan.reviewed_report` либо `rigor: light` для проверенного light-плана. Старый review не может закрыть новую
 execution ни через crash recovery, ни по сообщению модели `SUCCESS`.
 
 Для успешного завершения нужны **новая revision** плана и **новый

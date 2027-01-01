@@ -72,6 +72,7 @@ from harness_config import (
     repository_path,
     resolve_repo_path,
     review_policy,
+    review_rigor,
     skill_search_max_results,
     update_manifest_path,
 )
@@ -1345,6 +1346,7 @@ def validate_repository_surface(
             language_value(root, language_key)
         max_fix_review_cycles(root)
         verification_command_timeout_seconds(root)
+        review_rigor(root)
         review_policy(root, "security")
         review_policy(root, "tests")
         high_rigor_config(root)

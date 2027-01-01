@@ -69,7 +69,7 @@ plan:
 
 ## Implementation plan
 
-Заполняется командой `STEP PLAN STEP-NNN`. Пока semantic planning-review не дал PASS для текущих context basis + content hash, `plan.status` не может быть `ready`.
+Заполняется командой `STEP PLAN STEP-NNN`. По умолчанию `plan.status: ready` требует semantic planning-review PASS для текущих context basis + content hash. Для локального light bugfix при `requiredGates.planningReview=false` Core сам ставит Ready из `plan-draft` с обоими fingerprints, `plan.rigor: light` и `reviewed_report: null`. Portable recheck всегда требует независимый PASS.
 
 ## Evidence
 

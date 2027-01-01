@@ -35,11 +35,13 @@ from execution_status import (
     execution_state_mutation,
     implementation_baseline_for_step,
     record_review_report,
+    plan_info,
     review_expectation_for_step,
     stamp_plan,
 )
 from harness_config import max_plan_review_cycles, planning_review_directory, review_directory
 from planning_contract import (
+    required_gates,
     dependency_completion_basis,
     generated_verification_status,
     plan_content_hash,
@@ -234,6 +236,18 @@ def _replace_h2_section(body: str, title: str, value: str) -> str:
     return "\n".join(lines[:start] + replacement + lines[end:]).strip()
 
 
+def _ready_result(step_id: str, plan: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "stepId": step_id,
+        "planStatus": "ready",
+        "planRevision": plan["revision"],
+        "planBasis": plan["context_basis"],
+        "planContentHash": plan["content_hash"],
+        "planContextComponents": plan.get("context_components", []),
+        "planningReview": plan["reviewed_report"],
+    }
+
+
 def write_plan_draft(root: Path, step_id: str, payload: Any) -> dict[str, Any]:
     """Persist semantic plan/Verification payload without letting model edit metadata."""
     data = _require_object(payload, "plan payload")
@@ -296,15 +310,47 @@ def write_plan_draft(root: Path, step_id: str, payload: Any) -> dict[str, Any]:
             "MUTATION_PATHS_INVALID: " + "; ".join(scope_issues),
             code="MUTATION_PATHS_INVALID",
         )
-    atomic_write_text(task["path"], render_document(meta, body))
+    recovered = False
+    gates = required_gates(root, scope_task)
+    if not gates["planningReview"]:
+        # Иначе повтор того же draft уже увидит подменённый scope как исходный.
+        if set(task["frontmatter"].get("mutation_paths") or []) != set(mutation_paths):
+            raise SemanticArtifactError(
+                "Light PLAN requires the original STEP mutation_paths",
+                code="MUTATION_PATHS_INVALID",
+            )
+        files = {path for step in implementation_steps for path in step["files"]}
+        execution = active_execution_for_command(root, f"STEP PLAN {step_id}")
+        if not execution or "portablePlanProofBefore" in execution["current"]["context"]:
+            gates.update(level="standard", reasonCode="INDEPENDENT_RECHECK", planningReview=True)
+        elif files != set(mutation_paths):
+            gates.update(level="standard", reasonCode="PLAN_SCOPE_CHANGED", planningReview=True)
+        elif (plan.get("rigor") == "light" and plan.get("status") == "ready"
+              and execution["current"]["context"].get("intentBasis", {}).get("planRevision") == revision - 1):
+            # Сбой после Ready, до сохранения квитанции Control API. Не создаём
+            # вторую ревизию и не принимаем другой draft за прежний результат.
+            if (task["body"].strip() != body.strip()
+                    or plan.get("execution_groups") != meta["plan"]["execution_groups"]
+                    or not plan_info(root, step_id)["ready"]):
+                raise SemanticArtifactError("Ready plan differs from retry", code="PLAN_BASIS_STALE")
+            recovered = True
+    if not recovered:
+        atomic_write_text(task["path"], render_document(meta, body))
 
-    # Re-read canonical artifact: return only facts from the persisted version.
-    read_task(root, step_id)
+    ready = {}
+    if not gates["planningReview"]:
+        try:
+            stamp = _ready_result(step_id, plan) if recovered else stamp_plan(root, step_id, light=True)
+            ready = {"plan": stamp, "completionResult": "SUCCESS"}
+        except ValueError as exc:
+            raise SemanticArtifactError(str(exc), code="PLAN_INVALID") from exc
     return {
+        **ready,
+        "requiredGates": gates,
         "schemaVersion": 1,
         "status": "PASS",
         "stepId": step_id,
-        "planStatus": "draft",
+        "planStatus": "ready" if ready else "draft",
         "contextBasis": planning_context_basis(root, step_id),
         "planContentHash": plan_content_hash(root, step_id),
         "implementationPlan": implementation_steps,
@@ -479,15 +525,7 @@ def write_planning_review(
                         raise SemanticArtifactError(
                             "recovered planning review does not match the Ready plan"
                         )
-                    result["plan"] = {
-                        "stepId": step_id,
-                        "planStatus": "ready",
-                        "planRevision": plan.get("revision"),
-                        "planBasis": basis,
-                        "planContentHash": plan_hash,
-                        "planContextComponents": plan.get("context_components", []),
-                        "planningReview": report_rel,
-                    }
+                    result["plan"] = _ready_result(step_id, plan)
                 else:
                     result["plan"] = stamp_plan(root, step_id)
             except (OSError, ValueError) as exc:

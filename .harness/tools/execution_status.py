@@ -55,6 +55,8 @@ from execution_groups import ExecutionGroupError, normalize_step_mutation_paths
 from harness_config import ConfigError, get, load_git_policy, update_lock_path, task_directory
 from impact_analysis import ImpactAnalysisError, compare_component_sets
 from planning_contract import (
+    validate_ready_task,
+    light_stamp,
     implementation_prerequisite_failures,
     implementation_task_fingerprint,
     latest_matching_planning_review,
@@ -1240,9 +1242,11 @@ def _validate_execution_record(
                 proof = context["portablePlanProofBefore"]
                 if (
                     not isinstance(proof, dict)
-                    or set(proof) != {"reviewedReport", "revision"}
-                    or not isinstance(proof.get("reviewedReport"), str)
-                    or not proof["reviewedReport"]
+                    or not (
+                        (set(proof) == {"reviewedReport", "revision"}
+                         and isinstance(proof["reviewedReport"], str) and proof["reviewedReport"])
+                        or (set(proof) == {"rigor", "revision"} and proof["rigor"] == "light")
+                    )
                     or not isinstance(proof.get("revision"), int)
                     or isinstance(proof.get("revision"), bool)
                     or proof["revision"] < 0
@@ -2428,7 +2432,7 @@ def start_execution(
     )
     if require_fresh_clone:
         # Старый Ready PLAN, доставленный через Git, НЕ является доказательством
-        # завершения нового PLAN. Запоминаем его verified immutable report
+        # завершения нового PLAN. Сохраняем исходную ревизию и вид подтверждения
         # ДО новой semantic работы, чтобы completion мог отличить новый proof.
         parsed = normalize_single_command(root, current_command)
         if parsed.get("domain") != "STEP" or parsed.get("operation") != "PLAN":
@@ -2438,13 +2442,14 @@ def start_execution(
         if (
             not isinstance(before_plan, dict)
             or before_plan.get("status") != "ready"
-            or not isinstance(before_plan.get("reviewed_report"), str)
+            or not (isinstance(before_plan.get("reviewed_report"), str) or light_stamp(root, task))
             or not isinstance(before_plan.get("revision"), int)
             or isinstance(before_plan.get("revision"), bool)
         ):
-            raise ValueError("portable PLAN requires a previously reviewed Ready plan")
+            raise ValueError("portable PLAN requires a proven Ready plan")
         execution["current"]["context"]["portablePlanProofBefore"] = {
-            "reviewedReport": before_plan["reviewed_report"],
+            **({"rigor": "light"} if light_stamp(root, task)
+               else {"reviewedReport": before_plan["reviewed_report"]}),
             "revision": before_plan["revision"],
         }
     _initialize_progress(root, execution, current_command)
@@ -3421,16 +3426,15 @@ def plan_info(root: Path, step_id: str) -> dict[str, Any]:
             plan.get("status") == "ready"
             and plan.get("context_basis") == current_basis
             and plan.get("content_hash") == current_content
-            and report_path is not None
-            and plan.get("reviewed_report") == report_path
+            and (light_stamp(root, task) or (
+                report_path is not None and plan.get("reviewed_report") == report_path
+            ))
         ),
     }
 
 
-# Ready разрешён только после durable PASS planning-review для точных context
-# basis + plan content hash. Так direct stamp-plan нельзя использовать для
-# обхода semantic consistency gate.
-def stamp_plan(root: Path, step_id: str) -> dict[str, Any]:
+# Только canonical writer после проверки draft может запросить light stamp.
+def stamp_plan(root: Path, step_id: str, *, light: bool = False) -> dict[str, Any]:
     task = read_task(root, step_id)
     issues = output_declaration_issues(root, task)
     if issues:
@@ -3439,7 +3443,7 @@ def stamp_plan(root: Path, step_id: str) -> dict[str, Any]:
     if not plan_body:
         raise ValueError("Implementation plan must be non-empty before stamp-plan")
     review = latest_matching_planning_review(root, step_id)
-    if review is None:
+    if not light and review is None:
         raise ValueError(
             "no PASS planning-review matches current context basis and plan content"
         )
@@ -3454,17 +3458,20 @@ def stamp_plan(root: Path, step_id: str) -> dict[str, Any]:
 
     basis = planning_context_basis(root, step_id)
     content = plan_content_hash(root, step_id)
-    report_path = _repo_relative(root, review["path"])
+    report_path = None if light else _repo_relative(root, review["path"])
     meta["plan"] = {
         "status": "ready",
         "revision": revision + 1,
         "context_basis": basis,
         "content_hash": content,
         "reviewed_report": report_path,
+        **({"rigor": "light"} if light else {}),
         "planned_at": utc_now(),
         "execution_groups": current_plan.get("execution_groups", {}),
         "context_components": planning_context_components(root, step_id),
     }
+    if light:
+        validate_ready_task(root, step_id, task)
     updated = render_document(meta, task["body"])
     fd, tmp_name = tempfile.mkstemp(
         prefix=task["path"].name + ".",
@@ -3545,7 +3552,7 @@ def portable_plan_recheck_proven(
     before_report = previous.get("reviewedReport")
     before_revision = previous.get("revision")
     if (
-        not isinstance(before_report, str)
+        (not isinstance(before_report, str) and previous.get("rigor") != "light")
         or not isinstance(before_revision, int)
         or isinstance(before_revision, bool)
     ):

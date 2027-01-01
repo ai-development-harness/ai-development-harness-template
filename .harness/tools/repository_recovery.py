@@ -17,6 +17,7 @@ from document_contract import STEP_STATUSES, STEP_TYPES, exact_h1, require_schem
 from planning_contract import (
     REQUIRED_TASK_SECTIONS,
     latest_matching_planning_review,
+    light_stamp,
     plan_content_hash,
     planning_context_basis,
     read_task,
@@ -126,6 +127,8 @@ def _candidate(root: Path, step_id: str) -> dict[str, Any] | None:
             content_ok = plan.get("content_hash") == plan_content_hash(root, step_id)
             if not context_ok or not content_ok:
                 freshness, reason = "stale", "PLAN_BASIS_STALE"
+            elif light_stamp(root, task):
+                freshness, reason = "fresh", "LOCAL_EXECUTION_PROOF_MISSING"
             else:
                 # Совпавшие hashes ещё не доказывают обязательный независимый
                 # planning-review. Проверяем его через canonical resolver, а
