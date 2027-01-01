@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -60,6 +61,12 @@ def step_fixture(root: Path) -> None:
     task = module.task().replace("status: ready", "status: not_planned", 1).replace(
         "revision: 1", "revision: 0", 1,
     ).replace("planned_at: 2026-10-05T00:00:00+00:00", "planned_at: null", 1)
+    if "mutation_paths:" not in task:
+        task = task.replace(
+            "risk_flags:\n  - none\nplan:",
+            "risk_flags:\n  - none\nmutation_paths:\n  - src\nplan:",
+            1,
+        )
     task = task.replace("- intent-resume-self-test.py.", "- command: `python3 -V`", 1)
     module.write(root / "planning/tasks/STEP-001.md", task)
     git(root, "add", ".")
@@ -211,6 +218,7 @@ def test_step_lifecycle_and_receipts(root: Path) -> None:
             "actions": ["Изменить поведение и проверить результат."],
             "files": ["src/runtime.py"],
         }],
+        "mutationPaths": ["src"],
         "verification": [{"kind": "command", "value": "python3 -V"}],
     }
     drafted = proposal(root, execution_id, "plan-draft-1", "plan_draft", plan_payload)
@@ -495,6 +503,7 @@ def test_planning_review_fault_recovery(root: Path, point: str) -> None:
             "title": "Обновить модуль", "actions": ["Изменить поведение."],
             "files": ["src/runtime.py"],
         }],
+        "mutationPaths": ["src"],
         "verification": [{"kind": "command", "value": "python3 -V"}],
     })
     assert drafted["writer"]["status"] == "PASS", drafted
@@ -561,6 +570,7 @@ def start_ready_implementation(root: Path, proposal_prefix: str) -> str:
             "title": "Обновить модуль", "actions": ["Изменить поведение."],
             "files": ["src/runtime.py"],
         }],
+        "mutationPaths": ["src"],
         "verification": [{"kind": "command", "value": "python3 -V"}],
     })
     assert drafted["writer"]["status"] == "PASS", drafted
@@ -743,6 +753,7 @@ def test_step_review_fault_recovery(root: Path) -> None:
             "title": "Обновить модуль", "actions": ["Изменить поведение."],
             "files": ["src/runtime.py"],
         }],
+        "mutationPaths": ["src"],
         "verification": [{"kind": "command", "value": "python3 -V"}],
     })
     assert drafted["writer"]["status"] == "PASS", drafted
@@ -849,6 +860,95 @@ def test_concurrent_identical_requests(root: Path) -> None:
     assert sorted(item["receipt"]["reused"] for item in results) == [False, True], results
 
 
+def ready_implementation(root: Path, prefix: str) -> str:
+    execution_id = start_ready_implementation(root, prefix)
+    planned = invoke(review_ready_request(root, execution_id, f"{prefix}-ready"))
+    assert planned["handoff"]["command"] == "STEP IMPLEMENT STEP-001", planned
+    return execution_id
+
+
+def test_out_of_scope_untracked_is_not_cached(root: Path) -> None:
+    execution_id = ready_implementation(root, "scope-untracked")
+    (root / "src").mkdir(exist_ok=True)
+    (root / "src/runtime.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (root / "outside.txt").write_text("valuable user data\n", encoding="utf-8")
+    blocked = proposal(root, execution_id, "scope-untracked-result", "execution_result", {"result": "SUCCESS"})
+    assert_error(blocked, "OUT_OF_SCOPE_MUTATION")
+    assert (root / "outside.txt").read_text(encoding="utf-8") == "valuable user data\n"
+    (root / "outside.txt").unlink()
+    completed = proposal(root, execution_id, "scope-untracked-result", "execution_result", {"result": "SUCCESS"})
+    assert completed["outcome"] == "SEMANTIC", completed
+    assert completed["handoff"]["command"] == "STEP REVIEW STEP-001", completed
+
+
+def test_out_of_scope_rename_checks_destination(root: Path) -> None:
+    (root / "src").mkdir(exist_ok=True)
+    (root / "src/allowed.txt").write_text("base\n", encoding="utf-8")
+    git(root, "add", "src/allowed.txt")
+    git(root, "commit", "-qm", "allowed rename source")
+    execution_id = ready_implementation(root, "scope-rename")
+    git(root, "mv", "src/allowed.txt", "outside.txt")
+    (root / "src/runtime.py").write_text("VALUE = 1\n", encoding="utf-8")
+    blocked = proposal(root, execution_id, "scope-rename-result", "execution_result", {"result": "SUCCESS"})
+    assert_error(blocked, "OUT_OF_SCOPE_MUTATION")
+    assert (root / "outside.txt").is_file()
+
+
+def test_out_of_scope_symlink_escape(root: Path) -> None:
+    execution_id = ready_implementation(root, "scope-symlink")
+    (root / "src").mkdir(exist_ok=True)
+    (root / "src/runtime.py").write_text("VALUE = 1\n", encoding="utf-8")
+    outside_root = Path(tempfile.mkdtemp(prefix="mutation-scope-outside-"))
+    link = root / "src/escape"
+    if os.name == "nt":
+        outside_root.joinpath("escape.txt").write_text("outside\n", encoding="utf-8")
+        junction = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(outside_root)],
+            text=True, capture_output=True, check=False,
+        )
+        assert junction.returncode == 0, junction
+    else:
+        outside = outside_root / "escape.txt"
+        outside.write_text("outside\n", encoding="utf-8")
+        link.symlink_to(outside)
+    blocked = proposal(root, execution_id, "scope-symlink-result", "execution_result", {"result": "SUCCESS"})
+    assert_error(blocked, "OUT_OF_SCOPE_MUTATION")
+    assert link.exists()
+
+
+def test_ready_scope_cannot_be_widened(root: Path) -> None:
+    execution_id = ready_implementation(root, "scope-widened")
+    task = root / "planning/tasks/STEP-001.md"
+    task.write_text(
+        task.read_text(encoding="utf-8").replace("mutation_paths:\n  - src", "mutation_paths:\n  - src\n  - outside", 1),
+        encoding="utf-8",
+    )
+    (root / "src").mkdir(exist_ok=True)
+    (root / "src/runtime.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (root / "outside").mkdir()
+    (root / "outside/forbidden.txt").write_text("forbidden\n", encoding="utf-8")
+    blocked = proposal(root, execution_id, "scope-widened-result", "execution_result", {"result": "SUCCESS"})
+    assert_error(blocked, "TASK_CONTRACT_CHANGED")
+    assert (root / "outside/forbidden.txt").is_file()
+
+
+def test_unattended_dirty_snapshot_and_legacy_gate(root: Path) -> None:
+    task = root / "planning/tasks/STEP-001.md"
+    original = task.read_text(encoding="utf-8")
+    task.write_text(original.replace("mutation_paths:\n  - src\n", "", 1), encoding="utf-8")
+    legacy = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert_error(legacy, "MUTATION_PATHS_REQUIRED")
+    task.write_text(original, encoding="utf-8")
+    (root / "dirty.txt").write_text("pre-existing\n", encoding="utf-8")
+    dirty = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert_error(dirty, "DIRTY_IMPLEMENTATION_BASELINE")
+    context = request(root, "GetProjectContext")
+    started = request(root, "StartOrResumeStepRun", {
+        "stepId": "STEP-001", "inputSnapshot": context["inputSnapshot"],
+    })
+    assert started["outcome"] == "SEMANTIC", started
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="control-api-") as tmp:
         root = Path(tmp).resolve()
@@ -891,6 +991,11 @@ def main() -> int:
         test_review_completion_blocked,
         test_stale_proof_after_legacy_completion,
         test_review_completion_checks_intent_drift,
+        test_out_of_scope_untracked_is_not_cached,
+        test_out_of_scope_rename_checks_destination,
+        test_out_of_scope_symlink_escape,
+        test_ready_scope_cannot_be_widened,
+        test_unattended_dirty_snapshot_and_legacy_gate,
     ):
         with tempfile.TemporaryDirectory(prefix="control-api-authority-") as tmp:
             root = Path(tmp).resolve()

@@ -16,6 +16,7 @@ from planning_contract import (
     init_review_basis,
     latest_matching_init_review,
     latest_matching_planning_review,
+    mutation_scope_issues,
     plan_content_hash,
     output_declaration_issues,
     read_task,
@@ -369,6 +370,26 @@ def main() -> int:
             ),
         )
         write(root / "work/tasks/STEP-1000.md", task("STEP-1000", depends=["STEP-1001"], adrs=["ADR-1000"]))
+
+        step_file = root / "work/tasks/STEP-1000.md"
+        legacy_task = step_file.read_text(encoding="utf-8")
+        assert mutation_scope_issues(root, read_task(root, "STEP-1000")) == []
+        assert mutation_scope_issues(root, read_task(root, "STEP-1000"), required=True)
+        for declaration, expected in (
+            ("mutation_paths: []\n", "non-empty"),
+            ("mutation_paths:\n  - .harness/tools\n", "trust-boundary"),
+            ("mutation_paths:\n  - src/link\n", "outside repository"),
+            ("mutation_paths:\n  - src\n", "outside repository"),
+        ):
+            outside = root.parent / "planning-scope-outside"
+            outside.mkdir(exist_ok=True)
+            (root / "src").mkdir(exist_ok=True)
+            (root / "src/link").symlink_to(outside, target_is_directory=True)
+            write(step_file, legacy_task.replace("plan:\n", declaration + "plan:\n", 1))
+            issues = mutation_scope_issues(root, read_task(root, "STEP-1000"))
+            assert any(expected in issue for issue in issues), (declaration, issues)
+            (root / "src/link").unlink()
+        write(step_file, legacy_task)
 
         # INIT semantic proof должен инвалидироваться при изменении
         # project constraints или ADR, а не только REQ/roadmap.

@@ -32,7 +32,7 @@ Planner добавляет groups только если STEP достаточн�
 - `title` — human-readable purpose;
 - `steps[]` — 1-based номера `### N.` элементов canonical Implementation plan;
 - `dependsOn[]` — hard dependencies по group ID;
-- `mutationPaths[]` — non-empty repository-relative path prefixes, задающие exclusive mutation/conflict surface; glob syntax не поддерживается;
+- `mutationPaths[]` — non-empty repository-relative path prefixes, задающие exclusive mutation/conflict surface; glob syntax не поддерживается; каждый path обязан входить в top-level STEP `mutation_paths`;
 - `verificationResponsibilities[]` — non-empty group-local проверки/обязанности; они не заменяют canonical STEP `## Verification`;
 - `parallel` — capability flag. `true` означает только потенциальную независимость при выполненных dependencies.
 

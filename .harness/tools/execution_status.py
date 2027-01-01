@@ -50,10 +50,12 @@ from command_transitions import (
 )
 from completion_gate import finalize_step_completion
 from document_contract import render_document, STEP_ID_RE
+from execution_groups import ExecutionGroupError, normalize_step_mutation_paths
 from harness_config import ConfigError, get, load_git_policy, update_lock_path, task_directory
 from impact_analysis import ImpactAnalysisError, compare_component_sets
 from planning_contract import (
     implementation_prerequisite_failures,
+    implementation_task_fingerprint,
     latest_matching_planning_review,
     max_fix_review_cycles,
     plan_content_hash,
@@ -64,6 +66,7 @@ from planning_contract import (
     planning_context_fingerprints,
     read_task as read_planning_task,
     step_completion_proof,
+    step_mutation_paths,
     task_contract_snapshot,
     task_path as configured_task_path,
 )
@@ -80,6 +83,7 @@ from progress_guard import (
 )
 from review_findings import FindingContractError, latest_structured_findings
 from review_contract import latest_review as latest_valid_review
+from review_contract import worktree_mutation_snapshot
 from side_effect_recovery import checkpoint as build_side_effect_checkpoint
 from side_effect_recovery import validate_checkpoint as validate_side_effect_checkpoint
 
@@ -445,6 +449,49 @@ def _validate_baseline(value: Any, prefix: str) -> list[str]:
         errors.append(f"{prefix}.capturedAt must be non-empty")
     if not isinstance(source_execution_id, str) or not source_execution_id:
         errors.append(f"{prefix}.sourceExecutionId must be non-empty")
+    if "mutationPaths" in value:
+        paths = value.get("mutationPaths")
+        if paths is not None:
+            try:
+                normalize_step_mutation_paths(paths, f"{prefix}.mutationPaths")
+            except ExecutionGroupError as exc:
+                errors.append(str(exc))
+    snapshot = value.get("worktreeSnapshot")
+    if snapshot is not None:
+        records = snapshot.get("records") if isinstance(snapshot, dict) else None
+        if (
+            not isinstance(snapshot, dict)
+            or snapshot.get("schemaVersion") != 1
+            or snapshot.get("gitHead") != git_head
+            or not isinstance(records, list)
+            or len(records) > 256
+        ):
+            errors.append(f"{prefix}.worktreeSnapshot is invalid")
+        else:
+            for index, record in enumerate(records):
+                if (
+                    not isinstance(record, dict)
+                    or set(record) != {"path", "sourcePath", "identity"}
+                    or not isinstance(record.get("path"), str)
+                    or not record["path"]
+                    or record.get("sourcePath") is not None
+                    and not isinstance(record.get("sourcePath"), str)
+                    or not isinstance(record.get("identity"), dict)
+                ):
+                    errors.append(f"{prefix}.worktreeSnapshot.records[{index}] is invalid")
+    fingerprint = value.get("taskFingerprint")
+    if fingerprint is not None and (
+        not isinstance(fingerprint, str)
+        or re.fullmatch(r"sha256:[0-9a-f]{64}", fingerprint) is None
+    ):
+        errors.append(f"{prefix}.taskFingerprint must be sha256")
+    reports = value.get("reviewReportsBefore")
+    if reports is not None and (
+        not isinstance(reports, list)
+        or len(reports) > 128
+        or any(not isinstance(item, str) or not item for item in reports)
+    ):
+        errors.append(f"{prefix}.reviewReportsBefore must be a bounded string array")
     return errors
 
 
@@ -2162,11 +2209,16 @@ def _baseline_for_new_command(
     git_head = _git_head(root)
     if git_head is None:
         return None
+    task = read_task(root, step_id)
     baseline = {
         "stepId": step_id,
         "gitHead": git_head,
         "capturedAt": utc_now(),
         "sourceExecutionId": execution["executionId"],
+        "mutationPaths": step_mutation_paths(root, step_id),
+        "worktreeSnapshot": worktree_mutation_snapshot(root),
+        "taskFingerprint": implementation_task_fingerprint(task),
+        "reviewReportsBefore": [item["path"] for item in review_reports(root, step_id)],
     }
     execution["implementationBaseline"] = baseline
     _remember_step_recovery(status, baseline)

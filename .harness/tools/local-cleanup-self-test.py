@@ -348,6 +348,7 @@ def main() -> int:
         task = isolated / 'planning/tasks/STEP-001.md'
         task.write_text(semantic_fixture.task().replace('type: implementation', 'type: research'), encoding='utf-8')
         write_plan_draft(isolated, 'STEP-001', {
+            'mutationPaths': ['src'],
             'implementationPlan': [{'title': 'Изучить контракт', 'actions': ['Записать результат исследования.']}],
             'verification': [{'kind': 'command', 'value': 'python3 -V'}],
         })

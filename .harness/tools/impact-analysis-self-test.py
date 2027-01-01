@@ -231,6 +231,7 @@ def make_ready(root: Path, step_id: str) -> dict:
         root,
         step_id,
         {
+            "mutationPaths": ["src"],
             "implementationPlan": [
                 {
                     "title": "Implement contract",

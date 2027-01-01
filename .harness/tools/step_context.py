@@ -18,7 +18,7 @@ from typing import Any
 from context_reuse import lookup as lookup_context_reuse
 
 from context_contracts import build_context_contract
-from execution_groups import implementation_plan_step_count, normalize_execution_groups
+from execution_groups import implementation_plan_step_count, normalize_execution_groups, normalize_step_mutation_paths
 from document_contract import parse_document
 from planning_contract import (
     adr_ids,
@@ -44,6 +44,16 @@ _UNSPECIFIED_BASELINE = object()
 
 def _rel(root: Path, path: Path) -> str:
     return path.resolve().relative_to(root.resolve()).as_posix()
+
+
+def _public_baseline(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: value[key] for key in (
+            "stepId", "gitHead", "capturedAt", "sourceExecutionId", "mutationPaths",
+        ) if key in value
+    }
 
 
 def _architecture_input(root: Path, ref: str) -> dict[str, Any]:
@@ -83,9 +93,14 @@ def build_step_context(
     task = read_task(root, step_id)
     meta = task["frontmatter"]
     plan = meta.get("plan") if isinstance(meta.get("plan"), dict) else {}
+    mutation_paths = (
+        normalize_step_mutation_paths(meta.get("mutation_paths"))
+        if "mutation_paths" in meta else None
+    )
     execution_groups = normalize_execution_groups(
         plan.get("execution_groups"),
         implementation_plan_step_count(task["sections"].get("Implementation plan", "")),
+        step_mutation_paths=mutation_paths,
     )
 
     dependencies: list[dict[str, Any]] = []
@@ -161,6 +176,7 @@ def build_step_context(
             "priority": meta.get("priority"),
             "phase": meta.get("phase"),
             "riskFlags": meta.get("risk_flags", []),
+            "mutationPaths": mutation_paths,
             "plan": {
                 "status": plan.get("status"),
                 "revision": plan.get("revision"),
@@ -200,7 +216,7 @@ def build_step_context(
             "implementationBaseline": (
                 None
                 if implementation_baseline is _UNSPECIFIED_BASELINE
-                else implementation_baseline
+                else _public_baseline(implementation_baseline)
             ),
         }
     else:
@@ -218,7 +234,7 @@ def build_step_context(
                 step_id,
                 implementation_baseline=baseline_sha,
             )
-            baseline_value = implementation_baseline
+            baseline_value = _public_baseline(implementation_baseline)
         result["deterministic"] = {
             "implementationBaseline": baseline_value,
             "specializedReviewGate": review_gate,

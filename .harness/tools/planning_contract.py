@@ -18,11 +18,18 @@ static gate не позволяет вызвать этот review на заве
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from pathlib import Path
 import re
 from typing import Any
 
-from execution_groups import ExecutionGroupError, implementation_plan_step_count, normalize_execution_groups
+from execution_groups import (
+    ExecutionGroupError,
+    implementation_plan_step_count,
+    normalize_execution_groups,
+    normalize_step_mutation_paths,
+    trust_boundary_violations,
+)
 from harness_config import (
     ConfigError,
     adr_directory,
@@ -185,6 +192,83 @@ def architecture_outputs(task: dict[str, Any]) -> list[str]:
     if any(ref not in architecture_refs(task) for ref in values):
         raise ValueError("architecture_outputs must be exact architecture_refs entries")
     return values
+
+
+PRODUCT_MUTATION_STEP_TYPES = {"implementation", "bugfix", "refactor", "hardening"}
+
+
+def mutation_path_realpath_violations(root: Path, paths: list[str]) -> list[str]:
+    violations: set[str] = set()
+
+    def check(candidate: Path, rel: str) -> None:
+        try:
+            candidate.resolve().relative_to(root.resolve())
+        except (OSError, ValueError):
+            violations.add(rel)
+
+    for path in paths:
+        candidate = root / path
+        check(candidate, path)
+        if not candidate.is_dir() or candidate.is_symlink():
+            continue
+        for current, directories, files in os.walk(candidate, followlinks=False):
+            for name in [*directories, *files]:
+                child = Path(current) / name
+                if child.is_symlink() or os.name == "nt":
+                    check(child, child.relative_to(root).as_posix())
+    return sorted(violations)
+
+
+def mutation_scope_issues(
+    root: Path,
+    task: dict[str, Any],
+    *,
+    required: bool = False,
+) -> list[str]:
+    meta = task["frontmatter"]
+    if "mutation_paths" not in meta:
+        return ["mutation_paths is required for a new STEP"] if required else []
+    try:
+        paths = normalize_step_mutation_paths(meta.get("mutation_paths"))
+    except ExecutionGroupError as exc:
+        return [str(exc)]
+    issues: list[str] = []
+    if meta.get("type") in PRODUCT_MUTATION_STEP_TYPES:
+        issues.extend(f"trust-boundary path is forbidden for a product STEP: {path}"
+                      for path in trust_boundary_violations(paths))
+    for path in mutation_path_realpath_violations(root, paths):
+        issues.append(f"mutation_paths path resolves outside repository: {path}")
+    plan = meta.get("plan")
+    groups = plan.get("execution_groups") if isinstance(plan, dict) else None
+    if groups:
+        try:
+            normalize_execution_groups(
+                groups,
+                implementation_plan_step_count(task["sections"].get("Implementation plan", "")),
+                step_mutation_paths=paths,
+            )
+        except ExecutionGroupError as exc:
+            issues.append(str(exc))
+    return issues
+
+
+def step_mutation_paths(root: Path, step_id: str) -> list[str] | None:
+    task = read_task(root, step_id)
+    if "mutation_paths" not in task["frontmatter"]:
+        return None
+    return normalize_step_mutation_paths(task["frontmatter"].get("mutation_paths"))
+
+
+def implementation_task_fingerprint(task: dict[str, Any]) -> str:
+    """Freeze всё, кроме lifecycle status и генерируемого Evidence."""
+    return stable_hash({
+        "frontmatter": {
+            key: value for key, value in task["frontmatter"].items() if key != "status"
+        },
+        "sections": {
+            key: value for key, value in task["sections"].items() if key != "Evidence"
+        },
+    })
 
 
 def _output_reference(value: str) -> str:
@@ -350,6 +434,8 @@ def task_contract_snapshot(root: Path, step_id: str) -> dict[str, Any]:
             "requirements", "adrs", "architecture_refs", "risk_flags",
         )
     }
+    if "mutation_paths" in meta:
+        machine["mutation_paths"] = normalize_step_mutation_paths(meta.get("mutation_paths"))
     # Добавление ссылки на заранее объявленный ADR output не меняет вход
     # STEP. Остальные ссылки и явные output declarations заморожены.
     own_adrs = adr_outputs(task)
@@ -807,10 +893,11 @@ def planning_context_fingerprints(
     """Compute basis + diagnostic components from one coherent parsed snapshot."""
     snapshot = planning_context_snapshot(root, step_id)
     if plan_execution:
-        # PLAN writer создаёт и Implementation plan, и Verification. Только
-        # intent этой фазы исключает её собственный output; Ready/review basis
-        # и последующие IMPLEMENT/FIX по-прежнему связывают полный Verification.
+        # PLAN writer создаёт Implementation plan, Verification и подтверждаёт
+        # machine mutation surface. Ready/review basis и последующие
+        # IMPLEMENT/FIX связывают полный STEP contract, включая mutation_paths.
         snapshot["step"]["sections"].pop("Verification", None)
+        snapshot["step"]["frontmatter"].pop("mutation_paths", None)
     return (
         stable_hash(snapshot),
         _planning_context_components_from_snapshot(snapshot, step_id),
@@ -1329,6 +1416,8 @@ def _validate_task(root: Path, step_id: str, task: dict[str, Any], errors: list[
             normalize_execution_groups(plan.get("execution_groups"), implementation_plan_step_count(task["sections"].get("Implementation plan", "")))
         except ExecutionGroupError as exc:
             errors.append(f"{prefix}: {exc}")
+
+    errors.extend(f"{prefix}: {issue}" for issue in mutation_scope_issues(root, task))
 
     if plan.get("status") == "ready":
         for issue in require_nonempty_sections(task, CONTRACT_SECTIONS + ("Implementation plan",)):

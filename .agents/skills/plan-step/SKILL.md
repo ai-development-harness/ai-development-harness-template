@@ -48,7 +48,7 @@ python3 .harness/tools/semantic-blast-radius.py STEP-NNN --phase plan --json
 Минимальные обязательные ключи envelope:
 
 ```json
-{"implementationPlan":[{"title":"...","actions":["..."]}],"verification":[{"kind":"command|manual|product","value":"..."}]}
+{"implementationPlan":[{"title":"...","actions":["..."]}],"verification":[{"kind":"command|manual|product","value":"..."}],"mutationPaths":["src/feature","tests/feature"]}
 ```
 
 Автоматизируемую verification оформляй `command` без shell control operators: `|`, `||`, `&&`, `;`, `<`, `>`, `>>`, `2>`, `2>>`, `&`. Сложную проверку выноси в repository script. `manual` предназначен только для semantic/visual проверки. `product` принимает `FEATURE-*` при qualified project Verification Driver, feature map и exact Acceptance link.
@@ -60,7 +60,7 @@ python3 .harness/tools/semantic-blast-radius.py STEP-NNN --phase plan --json
 
 Если current-state claims меняются, добавь точечное documentation action после реализации и semantic Verification новых facts; соседние неизменённые claims не переписывай.
 
-Optional `executionGroups` добавляй только при полезной декомпозиции и явной conflict boundary. Groups покрывают steps ровно один раз, задают dependencies, conservative non-empty mutation paths и verification responsibilities. `parallel=true` допустим только при семантически и детерминированно непересекающихся surfaces; это не разрешение запускать agents. Writer проверяет DAG и coverage.
+Optional `executionGroups` добавляй только при полезной декомпозиции и явной conflict boundary. Обязательный `mutationPaths` задаёт полный machine scope STEP; каждый group path обязан быть его подмножеством. Groups покрывают steps ровно один раз, задают dependencies, conservative non-empty mutation paths и verification responsibilities. `parallel=true` допустим только при семантически и детерминированно непересекающихся surfaces; это не разрешение запускать agents. Writer проверяет DAG и coverage.
 
 Передай только JSON через stdin или `.harness/local/**`:
 

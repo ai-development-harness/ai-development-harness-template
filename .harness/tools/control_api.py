@@ -16,6 +16,8 @@ from command_dispatch import _semantic_handoff, _terminal, complete_dispatch, re
 from execution_status import _resolve_terminal, block_execution, execution_state_lock, load_status
 from operational_reports import write_operational_report
 from semantic_artifacts import write_plan_draft, write_planning_review, write_step_review
+from planning_contract import mutation_scope_issues, read_task
+from review_contract import mutation_snapshot_is_dirty, worktree_mutation_snapshot
 
 
 SCHEMA_VERSION = 1
@@ -199,6 +201,7 @@ def _get_project_context(root: Path) -> dict[str, Any]:
         gitRoot=str(root),
         operations=list(OPERATIONS),
         proposalKinds=list(PROPOSAL_KINDS),
+        inputSnapshot=worktree_mutation_snapshot(root),
         executions=executions,
     )
 
@@ -242,6 +245,29 @@ def _start_step_run(root: Path, value: dict[str, Any]) -> dict[str, Any]:
     step_id = value.get("stepId")
     if not isinstance(step_id, str) or re.fullmatch(r"STEP-\d{3,}", step_id) is None:
         raise ControlApiError("STEP_ID_INVALID", "stepId must be STEP-NNN")
+    scope_issues = mutation_scope_issues(root, read_task(root, step_id), required=True)
+    if scope_issues:
+        raise ControlApiError(
+            "MUTATION_PATHS_REQUIRED",
+            "; ".join(scope_issues)[:2048],
+            category="conflict",
+            requires_human=True,
+            details={"remediation": f"Подтверди mutation_paths через STEP PLAN {step_id} и повтори unattended RUN"},
+        )
+    status = load_status(root, read_only=True)
+    resuming = any(
+        item.get("rootCommand") == f"STEP RUN {step_id}" and item.get("status") == "running"
+        for item in status.get("executions", [])
+    )
+    snapshot = worktree_mutation_snapshot(root)
+    if not resuming and mutation_snapshot_is_dirty(snapshot) and value.get("inputSnapshot") != snapshot:
+        raise ControlApiError(
+            "DIRTY_IMPLEMENTATION_BASELINE",
+            "Unattended RUN requires an exact inputSnapshot for a pre-existing dirty worktree",
+            category="conflict",
+            requires_human=True,
+            details={"remediation": "Получи inputSnapshot через GetProjectContext, проверь его и передай в StartOrResumeStepRun"},
+        )
     return _dispatch_result("StartOrResumeStepRun", start_command(root, f"STEP RUN {step_id}"))
 
 

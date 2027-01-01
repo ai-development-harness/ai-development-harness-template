@@ -372,7 +372,7 @@ def _configured_rel(root: Path, directory: Path) -> str:
 
 def _normalize_git_rel(rel: str) -> str | None:
     """Нормализовать repository-relative Git path без path traversal."""
-    normalized = rel.replace("\\", "/")
+    normalized = rel
     while normalized.startswith("./"):
         normalized = normalized[2:]
     if (
@@ -614,6 +614,124 @@ def repository_revision(
             digest.update(b"DELETED\0")
         digest.update(b"\0")
     return {"git_head": git_head, "worktree_hash": "sha256:" + digest.hexdigest()}
+
+
+MAX_MUTATION_BASELINE_RECORDS = 256
+
+
+def _mutation_record_identity(
+    root: Path,
+    rel: str,
+    xy: bytes,
+    index_identity: tuple[str, str] | None,
+) -> dict[str, Any]:
+    path = root / rel
+    index_mode = index_identity[0] if index_identity is not None else None
+    worktree_mode = _worktree_git_mode(path, index_mode=index_mode)
+    identity: dict[str, Any] = {
+        "status": xy.decode("ascii", errors="strict"),
+        "indexMode": index_mode,
+        "indexObject": index_identity[1] if index_identity is not None else None,
+        "worktreeMode": worktree_mode,
+    }
+    if worktree_mode == "160000":
+        identity["content"] = _submodule_head(path)
+    elif path.is_symlink():
+        identity["content"] = "sha256:" + hashlib.sha256(
+            str(path.readlink()).encode("utf-8", errors="surrogateescape")
+        ).hexdigest()
+    elif path.is_file():
+        identity["content"] = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+    else:
+        identity["content"] = None
+    return identity
+
+
+def worktree_mutation_snapshot(root: Path) -> dict[str, Any]:
+    """Compact exact baseline для последующего сравнения changed paths."""
+    code, head = _git(root, "rev-parse", "HEAD")
+    if code != 0:
+        raise ValueError("cannot capture mutation baseline without Git HEAD")
+    code, raw = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    if code != 0:
+        raise ValueError("cannot enumerate mutation baseline")
+    entries = [entry for entry in raw.split(b"\0") if entry]
+    parsed: list[tuple[bytes, str, str | None]] = []
+    local = lambda value: value == ".harness/local" or value.startswith(".harness/local/")
+    index = 0
+    while index < len(entries):
+        raw_entry = entries[index]
+        index += 1
+        decoded = raw_entry.decode("utf-8", errors="surrogateescape")
+        if len(decoded) < 4:
+            raise ValueError("malformed Git status entry")
+        xy = raw_entry[:2]
+        rel = _normalize_git_rel(decoded[3:])
+        source: str | None = None
+        if b"R" in xy or b"C" in xy:
+            if index >= len(entries):
+                raise ValueError("malformed Git status rename/copy entry")
+            source = _normalize_git_rel(entries[index].decode("utf-8", errors="surrogateescape"))
+            index += 1
+        if rel is None or (source is None and b"R" in xy):
+            raise ValueError("unsafe Git path in mutation baseline")
+        if local(rel) and (source is None or local(source)):
+            continue
+        parsed.append((xy, rel, source))
+    status_paths = {rel for _, rel, _ in parsed}
+    code, index_raw = _git(root, "ls-files", "-v", "-z")
+    if code != 0:
+        raise ValueError("cannot enumerate Git index flags")
+    for entry in (item for item in index_raw.split(b"\0") if item):
+        marker = entry[:1]
+        if marker != b"S" and not marker.islower():
+            continue
+        rel = _normalize_git_rel(entry[2:].decode("utf-8", errors="surrogateescape"))
+        if rel is None:
+            raise ValueError("unsafe flagged Git path in mutation baseline")
+        if rel not in status_paths and not local(rel):
+            parsed.append((b"IF", rel, None))
+    if len(parsed) > MAX_MUTATION_BASELINE_RECORDS:
+        raise ValueError("mutation baseline has too many dirty paths")
+    identities = _index_entry_identities(root, [rel for _, rel, _ in parsed])
+    records = [
+        {
+            "path": rel,
+            "sourcePath": source,
+            "identity": _mutation_record_identity(root, rel, xy, identities.get(rel)),
+        }
+        for xy, rel, source in sorted(parsed, key=lambda item: (item[1], item[2] or ""))
+    ]
+    return {
+        "schemaVersion": 1,
+        "gitHead": head.decode("ascii", errors="strict").strip(),
+        "records": records,
+    }
+
+
+def changed_paths_between_mutation_snapshots(
+    before: dict[str, Any],
+    after: dict[str, Any],
+) -> list[str]:
+    def keyed(snapshot: dict[str, Any]) -> dict[tuple[str, str | None], Any]:
+        return {
+            (record["path"], record.get("sourcePath")): record.get("identity")
+            for record in snapshot.get("records", [])
+        }
+    left = keyed(before)
+    right = keyed(after)
+    changed: set[str] = set()
+    for key in set(left) | set(right):
+        if left.get(key) == right.get(key):
+            continue
+        changed.add(key[0])
+        if key[1] is not None:
+            changed.add(key[1])
+    return sorted(changed)
+
+
+def mutation_snapshot_is_dirty(snapshot: dict[str, Any]) -> bool:
+    return bool(snapshot.get("records"))
 
 
 def repository_subject_content_hash(

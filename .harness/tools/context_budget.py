@@ -426,6 +426,7 @@ def reference_phase_handoffs(source_root: Path) -> dict[str, dict[str, Any]]:
                     "verification": [
                         {"kind": "command", "value": 'python3 -c "print(1)"'},
                     ],
+                    "mutationPaths": ["src"],
                 })
                 reviewed = write_planning_review(root, "STEP-001", {
                     "verdict": "pass", "findings": [],

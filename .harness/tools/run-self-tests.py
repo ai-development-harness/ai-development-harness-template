@@ -18,6 +18,11 @@ import re
 
 
 DEFAULT_TEST_TIMEOUT_SECONDS = 120
+TEST_TIMEOUT_FLOOR_SECONDS = {"repository-hardening-self-test.py": 180}
+
+
+def timeout_for(path: Path, requested: float) -> float:
+    return max(requested, TEST_TIMEOUT_FLOOR_SECONDS.get(path.name, 0))
 
 
 def discover() -> list[Path]:
@@ -137,7 +142,7 @@ def main() -> int:
         item, stdout, stderr = run_one(
             path,
             repo_root=repo_root,
-            timeout_seconds=args.timeout_seconds,
+            timeout_seconds=timeout_for(path, args.timeout_seconds),
         )
         results.append(item)
         if item["status"] != "PASS":

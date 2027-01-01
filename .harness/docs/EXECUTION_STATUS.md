@@ -119,7 +119,11 @@ Migration сохраняет running state, latest operational blocked state, im
         "stepId": "STEP-001",
         "gitHead": "<HEAD до первой product mutation>",
         "capturedAt": "<UTC>",
-        "sourceExecutionId": "exec-..."
+        "sourceExecutionId": "exec-...",
+        "mutationPaths": ["src/feature", "tests/feature"],
+        "worktreeSnapshot": {"schemaVersion": 1, "gitHead": "<HEAD>", "records": []},
+        "taskFingerprint": "sha256:...",
+        "reviewReportsBefore": []
       },
       "updatedAt": "<UTC>"
     }
@@ -127,7 +131,7 @@ Migration сохраняет running state, latest operational blocked state, im
 }
 ```
 
-Новый `STEP IMPLEMENT` фиксирует baseline до semantic handoff; `REVIEW` и `FIX` получают его из active execution или `stepRecovery`, а не из бесконечной completed history. Recovery удаляется автоматически только при доказанном terminal lifecycle STEP (`completed | cancelled | deferred`). Ошибка чтения task или промежуточный `planned/blocked/in_progress` не являются основанием забыть proof.
+Новый `STEP IMPLEMENT` фиксирует baseline до semantic handoff; `REVIEW` и `FIX` получают его из active execution или `stepRecovery`, а не из бесконечной completed history. Для новых strict STEP baseline дополнительно хранит frozen paths и bounded snapshot исходного dirty/untracked состояния; legacy baseline и STEP без `mutation_paths` остаются читаемыми в procedural mode. Recovery удаляется автоматически только при доказанном terminal lifecycle STEP (`completed | cancelled | deferred`). Ошибка чтения task или промежуточный `planned/blocked/in_progress` не являются основанием забыть proof.
 
 ## Internal modes
 

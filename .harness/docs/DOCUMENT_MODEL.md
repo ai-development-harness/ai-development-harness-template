@@ -66,6 +66,7 @@ Frontmatter:
 - `phase`;
 - strict refs `depends_on`, `requirements`, `adrs`, `architecture_refs`;
 - closed-set `risk_flags`;
+- `mutation_paths`: обязательный для новых STEP непустой список repository-relative prefixes без glob и `.`; у legacy STEP поле может отсутствовать, что означает interactive `procedural` mode;
 - `plan` metadata.
 
 Body содержит Goal/Context/Scope/Mutation policy/Out of scope/Acceptance/Verification/Deliverables/Implementation plan/Evidence/Blocker.

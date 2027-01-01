@@ -812,6 +812,7 @@ Static validator и fingerprint engine для REQ/ADR/OQ/STEP planning model.
 - architecture refs;
 - risk flags;
 - mutation policy structure;
+- optional для legacy, но обязательный для новых STEP `mutation_paths`: непустые normalized prefixes, segment boundaries, realpath containment, subset для execution groups и запрет trust-boundary у product STEP;
 - unresolved placeholders;
 - dependency cycles;
 - type-specific completion proofs: каждый STEP со `status=completed` обязан иметь durable proof; тот же proof используется lifecycle/projections и `STEP IMPLEMENT` runtime gate; completion state не входит в schema-v4 planning basis;
@@ -1065,7 +1066,7 @@ python3 .harness/tools/verify-step.py STEP-NNN --manual-json '[{"check":"...","s
 
 Поддерживаются:
 
-- `plan-draft` — structured Implementation plan + Verification → mutation только соответствующих STEP sections и `plan.status=draft`;
+- `plan-draft` — structured Implementation plan + Verification + обязательный `mutationPaths` → mutation соответствующих STEP sections, top-level `mutation_paths` и `plan.status=draft`;
 - `planning-review` — verdict/findings/rationale → immutable planning-review с exact fingerprints и `execution_id` active `STEP PLAN`; per-execution budget `execution.maxPlanReviewCycles` fail-closed блокирует следующий round после достижения лимита, historical reports других execution в счётчик не входят; PASS atomically handoff-ится в canonical Ready stamp;
 - `step-review` — structured findings/verdict/specialized results → immutable STEP review с exact repository revision и deterministic gate metadata.
 
@@ -1553,7 +1554,7 @@ python3 .harness/tools/run-self-tests.py --json
 
 `run-self-tests.py` автоматически обнаруживает все `.harness/tools/*-self-test.py` и запускает их в стабильном порядке. Новый regression-файл не требует отдельной регистрации в CI; сам runner остаётся required Harness artifact.
 
-Per-test budget остаётся 120 секунд. JSON и обычный лог содержат `elapsedSeconds`; при TIMEOUT дополнительно доступны `timeoutSeconds` и безопасный `lastScenario` из flushed marker. Raw stdout/stderr зависшего теста не печатаются без ограничения. FAIL и TIMEOUT остаются ошибками без retry; process group останавливается и при уже завершившемся POSIX-родителе. Подробности hardening fixture: [`HARDENING_TEST_BUDGET.md`](https://github.com/ai-development-harness/maintainer-tools/blob/main/docs/HARDENING_TEST_BUDGET.md); измерения #363: [`maintainer evidence`](https://github.com/ai-development-harness/maintainer-tools/blob/main/docs/evidence/issue-363/README.md).
+Default per-test budget — 120 секунд; для `repository-hardening-self-test.py` действует измеренный floor 180 секунд, больший caller timeout сохраняется. JSON и обычный лог содержат `elapsedSeconds`; при TIMEOUT дополнительно доступны `timeoutSeconds` и безопасный `lastScenario` из flushed marker. Raw stdout/stderr зависшего теста не печатаются без ограничения. FAIL и TIMEOUT остаются ошибками без retry; process group останавливается и при уже завершившемся POSIX-родителе. Подробности hardening fixture: [`HARDENING_TEST_BUDGET.md`](https://github.com/ai-development-harness/maintainer-tools/blob/main/docs/HARDENING_TEST_BUDGET.md); измерения #363: [`maintainer evidence`](https://github.com/ai-development-harness/maintainer-tools/blob/main/docs/evidence/issue-363/README.md).
 
 Runner продолжает suite после отдельного failure и в конце возвращает non-zero, если упал хотя бы один test. PASS self-test означает, что gate выдержал известные positive/negative regressions; он **не заменяет** запуск baseline validator на текущем repository state.
 

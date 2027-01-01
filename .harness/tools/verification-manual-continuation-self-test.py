@@ -70,6 +70,7 @@ sys.exit(9 if Path(".harness/local/force-fail").exists() else 0)
     set_fixture_verification(root, {"manualContinuation": {SID: policy}})
     episode = start_execution(root, f"STEP PLAN {SID}")
     write_plan_draft(root, SID, {
+        "mutationPaths": ["case", ".harness/manifest.yaml"],
         "implementationPlan": [{"title": "Проверить результат", "actions": ["Выполнить локальные проверки."], "files": ["case/**"]}],
         "verification": parse_verification(root, SID),
     })
