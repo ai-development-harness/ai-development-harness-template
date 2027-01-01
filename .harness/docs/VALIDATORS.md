@@ -2327,13 +2327,13 @@ python3 .harness/tools/harness-dispatch.py start --command "HARNESS RESUME"
 
 CI на Linux выполняет все discoverable self-tests (Python 3.13 и 3.11), Windows — targeted two-clone tests. Подробные инструкции: [PORTABLE_RESUME.md](PORTABLE_RESUME.md).
 
-## Typed Control API / proposal receipts (#394)
+## Typed Control API / proposal receipts и typed blockers (#394, #397)
 
-**Файлы:** `control_api.py`, `control-api.py`, `control-api-self-test.py`.
+**Файлы:** `control_api.py`, `control-api.py`, `control-api-self-test.py`, `execution_status.py`.
 
-**Роль:** versioned JSON stdin/stdout для внешнего Supervisor поверх существующих dispatcher, execution state и canonical writers. API не регистрирует новых canonical команд и не создаёт отдельную state machine.
+**Роль:** versioned JSON stdin/stdout для внешнего Supervisor поверх существующих dispatcher, execution state и canonical writers. API не регистрирует новых canonical команд и не создаёт отдельную state machine. Закрытый `blockerKind` классифицирует все известные BLOCKED reason codes, а `SubmitHumanInput` связывает ответ с exact execution/blocker и использует прежний Intent Basis guard.
 
-**Проверки:** envelope/invalid JSON/unknown operation, explicit roots и symlink escape, STEP RUN handoffs, proposal digest collision и stale execution, crash до writer, после reservation/report, до и после state commit, повтор без duplicate immutable report, одинаковые requests в двух процессах, human blockers и полный PLAN → IMPLEMENT → REVIEW → FIX lifecycle.
+**Проверки:** envelope/invalid JSON/unknown operation, explicit roots и symlink escape, STEP RUN handoffs, proposal digest collision и stale execution, crash до writer, после reservation/report, до и после state commit, повтор без duplicate immutable report, одинаковые requests в двух процессах, полный PLAN → IMPLEMENT → REVIEW → FIX lifecycle. Отдельно проверяются полнота reason-code mapping по production sources, conservative fallback, strict question validation, non-resumable kinds, stale/idempotent human input, crash после resume, Intent Basis drift и bounded state без текста ответов.
 
 ```bash
 python3 .harness/tools/control-api-self-test.py

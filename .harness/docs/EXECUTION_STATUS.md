@@ -64,6 +64,12 @@ Receipt проходит состояния `accepted → writer_committed → c
 
 Принятый `complete_command` сохраняет compact `controlProposal` с `proposalId/payloadDigest/command/result` в execution record и recent terminal. Новый proposal перезаписывает proof, последующий legacy semantic completion очищает его, а deterministic continuation вроде PUSH после COMMIT сохраняет. После crash retry обязан найти совпадающее proof: чужой BLOCKED или transition без такого proof даёт `STALE_SEMANTIC_RESULT` и не завершает receipt. Terminal response восстанавливается из exact executionId, без resolver более новой invocation.
 
+`SubmitHumanInput` использует тот же bounded receipt ledger и общий лимит 128 records. Execution сохраняет только один актуальный `humanInput` proof с `blockerId/receiptId/answerDigest/command/attempt` и optional `guardReasonCode`; текст ответа и полный диалог в `execution-status.json` не копируются. Ответ находится в bounded receipt и следующем handoff. При crash после resume, но до сохранения response повтор доказывает exact digest, command, attempt и guard identity, не увеличивая attempt повторно.
+
+Для coding root первый child transition атомарно заменяет `humanInput` на один compact `humanInputTransition` с исходными и новыми command/attempt. Receipt заранее фиксирует `rootHandoff` и `resumeAttempt`; replay принимается только при их exact совпадении с transition-proof. Следующий child transition удаляет proof, поэтому внешний переход делает старый ответ stale. Если root завершился без child transition, `complete_command` сохраняет terminal-variant того же proof вместе с bounded operation-specific result, а terminal tombstone сохраняет оба при compaction. Replay возвращает исходный terminal response целиком; отсутствие outcome в proof является stale error. Готовый cached response допускается и при `EXECUTION_NOT_FOUND` после вытеснения старого terminal record: такой execution уже не может получить новый blocker.
+
+Новый human blocker получает новый `blockerId`. После его появления повтор старого ответа получает `STALE_HUMAN_INPUT`; cached response остаётся идемпотентным только до смены blocker либо для exact guard-blocked proof. При переходе к новой child command устаревший proof удаляется, включая повторный вход в ту же команду после FIX. Legacy human blocker сначала дополняется normalized object под общим lock; полный persisted `blockedBy` обязан остаться в том же 16 KiB budget.
+
 ### Migration schema v1 → v2
 
 Legacy `schemaVersion: 1` читается самим execution layer:
