@@ -513,6 +513,14 @@ class ProgressExecutionError(ValueError):
         self.details = details
 
 
+class HumanInputResumeError(ValueError):
+    """Human-input continuation не прошёл exact blocker/state проверку."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 class StaleSemanticResultError(ValueError):
     """Semantic completion no longer owns the current execution invocation."""
 
@@ -1528,6 +1536,8 @@ def _terminal_from_execution(execution: dict[str, Any]) -> dict[str, Any]:
     }
     if isinstance(execution.get("controlProposal"), dict):
         terminal["controlProposal"] = deepcopy(execution["controlProposal"])
+    if isinstance(execution.get("humanInputTransition"), dict):
+        terminal["humanInputTransition"] = deepcopy(execution["humanInputTransition"])
     return terminal
 
 
@@ -2808,6 +2818,21 @@ def complete_command(
         if current["command"] == execution["rootCommand"]:
             _mark_root_complete(execution)
 
+    human_input = execution.get("humanInput")
+    if execution.get("status") == "complete" and isinstance(human_input, dict):
+        execution.pop("humanInput", None)
+        execution.pop("humanInputTransition", None)
+        execution["humanInputTransition"] = {
+            "receiptId": human_input.get("receiptId"),
+            "blockerId": human_input.get("blockerId"),
+            "answerDigest": human_input.get("answerDigest"),
+            "fromCommand": current.get("command"),
+            "fromAttempt": int(current.get("attempt", 1)),
+            "toCommand": current.get("command"),
+            "toAttempt": int(current.get("attempt", 1)),
+            "terminal": True,
+            "result": deepcopy(details.get("humanInputTerminalResult")) if isinstance(details, dict) else None,
+        }
     save_status(root, status)
     return execution
 
@@ -3012,6 +3037,18 @@ def begin_command(
         execution,
         normalized_command,
     )
+    human_input = execution.pop("humanInput", None)
+    execution.pop("humanInputTransition", None)
+    if isinstance(human_input, dict):
+        execution["humanInputTransition"] = {
+            "receiptId": human_input.get("receiptId"),
+            "blockerId": human_input.get("blockerId"),
+            "answerDigest": human_input.get("answerDigest"),
+            "fromCommand": current.get("command"),
+            "fromAttempt": int(current.get("attempt", 1)),
+            "toCommand": normalized_command,
+            "toAttempt": 1,
+        }
     execution["current"] = {
         "command": normalized_command,
         "status": "running",
@@ -3213,6 +3250,96 @@ def block_execution(
         _require_details_budget(details)
         execution["blockedBy"] = deepcopy(details)
     _mark_root_complete(execution, blocked=True)
+    save_status(root, status)
+    return execution
+
+
+@execution_state_mutation
+def resume_human_execution(
+    root: Path,
+    execution_id: str,
+    blocker_id: str,
+    *,
+    receipt_id: str,
+    answer_digest: str,
+    normalized_blocker: dict[str, Any],
+) -> dict[str, Any]:
+    """Возобновить exact human blocker, сохранив только digest-only proof."""
+    status = load_status(root)
+    execution = next((
+        item for item in status.get("executions", [])
+        if item.get("executionId") == execution_id and item.get("status") == "blocked"
+    ), None)
+    if execution is None:
+        raise HumanInputResumeError("STALE_HUMAN_INPUT", "execution no longer owns this blocker")
+    blocked_by = execution.get("blockedBy") if isinstance(execution.get("blockedBy"), dict) else {}
+    details = blocked_by.get("details") if isinstance(blocked_by.get("details"), dict) else {}
+    stored_blocker = details.get("blocker") if isinstance(details.get("blocker"), dict) else None
+    if stored_blocker is not None and stored_blocker != normalized_blocker:
+        raise HumanInputResumeError("STALE_HUMAN_INPUT", "stored blocker differs from the normalized blocker")
+    if stored_blocker is None:
+        details["blocker"] = deepcopy(normalized_blocker)
+        blocked_by["details"] = details
+        execution["blockedBy"] = blocked_by
+    blocker = normalized_blocker
+    if blocker.get("blockerId") != blocker_id:
+        raise HumanInputResumeError("STALE_HUMAN_INPUT", "blockerId does not match the current blocker")
+    if blocker.get("blockerKind") != "human_input" or blocker.get("resumableAfterInput") is not True:
+        raise HumanInputResumeError("BLOCKER_NOT_RESUMABLE", "blocker cannot be resumed by human input")
+    current = execution.get("current") if isinstance(execution.get("current"), dict) else {}
+    if current.get("status") != "blocked":
+        raise HumanInputResumeError("STALE_HUMAN_INPUT", "current command is not blocked for human input")
+    try:
+        _require_details_budget(blocked_by)
+    except ValueError as exc:
+        raise HumanInputResumeError("DETAILS_TOO_LARGE", str(exc)) from exc
+
+    execution["status"] = "running"
+    execution["completedAt"] = None
+    execution.pop("blockedBy", None)
+    current["status"] = "running"
+    current["result"] = None
+    current["completedAt"] = None
+    next_attempt = int(current.get("attempt", 1)) + 1
+    execution["humanInput"] = {
+        "blockerId": blocker_id,
+        "receiptId": receipt_id,
+        "answerDigest": answer_digest,
+        "command": current.get("command"),
+        "attempt": next_attempt,
+    }
+
+    blocker = _intent_resume_blocker(root, execution)
+    if blocker is not None:
+        _apply_intent_blocker(execution, blocker)
+        execution["humanInput"].update({
+            "attempt": int(current.get("attempt", 1)),
+            "guardReasonCode": blocker["reasonCode"],
+        })
+        save_status(root, status)
+        return execution
+    progress_blocker = _observe_progress_resume(
+        root,
+        execution,
+        str(current["command"]),
+    )
+    if progress_blocker is not None:
+        _apply_progress_blocker(
+            execution,
+            progress_blocker,
+            command=str(current["command"]),
+            block_current=True,
+        )
+        execution["humanInput"].update({
+            "attempt": int(current.get("attempt", 1)),
+            "guardReasonCode": progress_blocker["reasonCode"],
+        })
+        save_status(root, status)
+        return execution
+
+    current["attempt"] = next_attempt
+    current["startedAt"] = utc_now()
+    execution["updatedAt"] = utc_now()
     save_status(root, status)
     return execution
 

@@ -634,13 +634,19 @@ def _finish_machine_result(
             f"{command}: unsupported deterministic status {status!r}",
         )
 
+    details = _machine_completion_details(handler=handler, result=result)
+    if (
+        command == execution.get("rootCommand")
+        and isinstance(execution.get("humanInput"), dict)
+    ):
+        details["humanInputTerminalResult"] = result
     completed = complete_command(
         root,
         str(execution["rootCommand"]),
         command,
         str(status),
         expected_execution_id=str(execution["executionId"]),
-        details=_machine_completion_details(handler=handler, result=result),
+        details=details,
     )
     resolved = resolve_execution(root, completed)
 

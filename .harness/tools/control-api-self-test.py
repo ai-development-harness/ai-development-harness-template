@@ -2,20 +2,23 @@
 """Регрессионные проверки typed Control API и crash-safe proposal receipts."""
 from __future__ import annotations
 
+import ast
 import concurrent.futures
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import threading
 from unittest.mock import patch
 
 import command_dispatch
 import control_api
 from control_api import invoke
-from execution_status import block_execution, start_execution
+from execution_status import block_execution, load_status, start_execution
 from self_test_fixture import copy_effective_harness_checkout, isolate_project_artifacts
 from semantic_artifacts import write_step_review
 
@@ -93,6 +96,112 @@ def assert_error(result: dict, code: str) -> None:
     assert "Traceback" not in json.dumps(result), result
 
 
+def test_reason_code_mapping() -> None:
+    expected_kinds = {
+        "human_input", "contract_conflict", "environment", "external_effect_ambiguous",
+        "budget_exhausted", "out_of_scope_mutation", "policy_forbidden", "unrecoverable_state",
+    }
+    mapping = control_api.BLOCKER_REASON_KINDS
+    required_kinds = {
+        "REQUIRED_CAPABILITY_UNAVAILABLE": "environment",
+        "CANONICAL_REENTRY_UNPROVEN": "unrecoverable_state",
+        "VERIFICATION_CONTENT_IDENTITY_INVALID": "contract_conflict",
+        "HUMAN_INPUT_INVALID": "contract_conflict",
+        "VERIFICATION_COMMAND_AMBIGUOUS": "contract_conflict",
+        "VERIFICATION_COMMAND_EVIDENCE_AMBIGUOUS": "contract_conflict",
+        "SOURCE_TAG_MOVED": "contract_conflict",
+    }
+    for reason_code, expected_kind in required_kinds.items():
+        assert mapping.get(reason_code) == expected_kind, reason_code
+    assert sum(len(codes) for codes in control_api._REASON_KIND_GROUPS.values()) == len(mapping)
+    assert expected_kinds == set(control_api.BLOCKER_KINDS)
+    assert all(kind in expected_kinds for kind in mapping.values())
+    for reason_code, expected_kind in mapping.items():
+        blocker = control_api._blocker(reason_code)
+        assert blocker["blockerKind"] == expected_kind, reason_code
+        assert blocker["resumableAfterInput"] is (expected_kind == "human_input"), reason_code
+    assert control_api._blocker("FUTURE_UNKNOWN_REASON") == {
+        "blockerKind": "unrecoverable_state",
+        "resumableAfterInput": False,
+    }
+
+    def literal_codes(node: ast.AST) -> set[str]:
+        return {
+            item.value for item in ast.walk(node)
+            if isinstance(item, ast.Constant)
+            and isinstance(item.value, str)
+            and re.fullmatch(r"[A-Z][A-Z0-9_]*[A-Z0-9]", item.value)
+        }
+
+    def target_names(node: ast.AST) -> set[str]:
+        if isinstance(node, ast.Name):
+            return {node.id}
+        if isinstance(node, ast.Attribute):
+            return {node.attr}
+        return set()
+
+    discovered = set()
+    code_targets = {
+        "code", "reason", "reason_code", "reasonCode", "blocked_code", "blockedCode",
+        "missing_code", "missingCode", "fallback_reason", "fallbackReason",
+    }
+    for path in (SOURCE / ".harness/tools").glob("*.py"):
+        if path.name.endswith("-self-test.py"):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if isinstance(key, ast.Constant) and key.value == "reasonCode":
+                        discovered.update(literal_codes(value))
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(target_names(target) & code_targets for target in targets):
+                    discovered.update(literal_codes(node.value))
+            elif isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple) and len(node.value.elts) == 3:
+                discovered.update(literal_codes(node.value.elts[1]))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = [*node.args.posonlyargs, *node.args.args]
+                for arg, default in zip(reversed(args), reversed(node.args.defaults)):
+                    if arg.arg in code_targets:
+                        discovered.update(literal_codes(default))
+                for arg, default in zip(node.args.kwonlyargs, node.args.kw_defaults):
+                    if arg.arg in code_targets and default is not None:
+                        discovered.update(literal_codes(default))
+            elif isinstance(node, ast.Call):
+                function_name = node.func.id if isinstance(node.func, ast.Name) else (
+                    node.func.attr if isinstance(node.func, ast.Attribute) else ""
+                )
+                if function_name == "decision" and len(node.args) >= 2:
+                    if isinstance(node.args[0], ast.Constant) and node.args[0].value == "blocked":
+                        discovered.update(literal_codes(node.args[1]))
+                if function_name.endswith("Error") and node.args:
+                    discovered.update(literal_codes(node.args[0]))
+                if function_name == "get" and len(node.args) >= 2:
+                    if isinstance(node.args[0], ast.Constant) and node.args[0].value == "reasonCode":
+                        discovered.update(literal_codes(node.args[1]))
+                if function_name == "getattr" and len(node.args) >= 3:
+                    if isinstance(node.args[1], ast.Constant) and node.args[1].value == "code":
+                        discovered.update(literal_codes(node.args[2]))
+                for keyword in node.keywords:
+                    if keyword.arg in code_targets:
+                        discovered.update(literal_codes(keyword.value))
+    non_blockers = {
+        "CHAIN_COMPLETE", "CHAIN_CONDITION_NOT_MET", "CHAIN_NEXT_SEGMENT",
+        "CORRUPTED", "INCOMPATIBLE", "UNAVAILABLE",
+        "EXECUTION_COMPLETE", "EXPLICIT_REQUEST", "EXPLICIT_REQUEST_REQUIRED",
+        "HANDOFF_PROVEN_NOT_EXECUTION", "HANDOFF_WRITTEN_NOT_PUBLISHED",
+        "MANUAL_CONTINUATION_EXTERNAL_STATE", "MANUAL_CONTINUATION_UNCHANGED",
+        "MULTIPLE_RECOVERY_CANDIDATES", "NO_IN_PROGRESS_STEP", "ORCHESTRATION_CONTINUE",
+        "ORCHESTRATION_CTS_TRANSITION", "OUTPUT_CONTRACT_VALID", "PASS", "POLICY_DISABLED",
+        "PROGRESS_SNAPSHOT_UNAVAILABLE", "RECOVERY_CANDIDATE_REQUIRES_INSPECTION",
+        "RESUME_STEP_EXECUTION", "RISK_CONDITION", "RISK_CONDITION_NOT_MET",
+        "SINGLE_COMMAND_COMPLETE", "STEP_ALREADY_COMPLETED", "STEP_RECOMMENDATION",
+    }
+    unmapped = discovered - non_blockers - set(mapping)
+    assert not unmapped, sorted(unmapped)
+
+
 def test_envelope_and_roots(root: Path) -> None:
     context = request(root, "GetProjectContext")
     assert context["status"] == "PASS", context
@@ -100,6 +209,7 @@ def test_envelope_and_roots(root: Path) -> None:
     assert context["projectRoot"] == str(root.resolve()), context
     assert context["gitRoot"] == str(root.resolve()), context
     assert "StartOrResumeStepRun" in context["operations"], context
+    assert "SubmitHumanInput" in context["operations"], context
 
     unknown = invoke({
         "schemaVersion": 1, "operation": "Unknown", "projectRoot": str(root),
@@ -255,13 +365,25 @@ def test_step_lifecycle_and_receipts(root: Path) -> None:
     assert review_retry["handoff"] == reviewed["handoff"], review_retry
     assert len(list((root / "planning/plan-reviews/STEP-001").glob("PLAN-REVIEW-*.md"))) == 1
 
+    question = {
+        "id": "q-owner",
+        "prompt": "Какой вариант принять?",
+        "choices": ["Первый", "Второй"],
+        "affectedArtifacts": ["REQ-001"],
+    }
     blocked = request(root, "BlockExecution", {
         "executionId": execution_id,
         "reasonCode": "HUMAN_INPUT_REQUIRED",
         "message": "Нужно решение владельца.",
-        "details": {"question": "Какой вариант принять?"},
+        "details": {"question": question},
     })
     assert blocked["outcome"] == "BLOCKED", blocked
+    blocker = blocked["blocker"]
+    assert blocker["blockerKind"] == "human_input", blocked
+    assert blocker["resumableAfterInput"] is True, blocked
+    assert blocker["question"] == question, blocked
+    assert blocker["blockerId"].startswith("block-"), blocked
+    assert blocked["blockedBy"]["reasonCode"] == "HUMAN_INPUT_REQUIRED", blocked
     blockers = request(root, "ListHumanBlockers")
     assert blockers["blockers"] == [{
         "executionId": execution_id,
@@ -270,8 +392,586 @@ def test_step_lifecycle_and_receipts(root: Path) -> None:
         "reasonCode": "HUMAN_INPUT_REQUIRED",
         "message": "Нужно решение владельца.",
         "requiresHuman": True,
-        "details": {"question": "Какой вариант принять?"},
+        "details": {"question": question, "blocker": blocker},
+        "blocker": blocker,
     }], blockers
+
+    automatic = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert_error(automatic, "HUMAN_INPUT_REQUIRED")
+    wrong_execution = submit_answer(root, "exec-other", blocker["blockerId"], "Первый")
+    assert_error(wrong_execution, "STALE_HUMAN_INPUT")
+    wrong_blocker = submit_answer(root, execution_id, "block-other", "Первый")
+    assert_error(wrong_blocker, "STALE_HUMAN_INPUT")
+    invalid = submit_answer(root, execution_id, blocker["blockerId"], "Третий")
+    assert_error(invalid, "HUMAN_INPUT_INVALID")
+
+    continued = submit_answer(root, execution_id, blocker["blockerId"], "Первый")
+    assert continued["outcome"] == "SEMANTIC", continued
+    assert continued["executionId"] == execution_id, continued
+    assert continued["handoff"]["humanInput"] == {
+        "blockerId": blocker["blockerId"], "answer": "Первый",
+    }, continued
+    assert continued["receipt"]["reused"] is False, continued
+    repeated = submit_answer(root, execution_id, blocker["blockerId"], "Первый")
+    assert repeated == {**continued, "receipt": {**continued["receipt"], "reused": True}}, repeated
+    changed = submit_answer(root, execution_id, blocker["blockerId"], "Второй")
+    assert_error(changed, "STALE_HUMAN_INPUT")
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    assert status["outcome"] == "RUNNING", status
+
+
+def block_human(root: Path, execution_id: str, question_id: str) -> dict:
+    blocked = request(root, "BlockExecution", {
+        "executionId": execution_id,
+        "reasonCode": "HUMAN_INPUT_REQUIRED",
+        "message": "Нужен ответ владельца.",
+        "details": {"question": {
+            "id": question_id,
+            "prompt": f"Ответ для {question_id}",
+            "choices": [],
+            "affectedArtifacts": ["STEP-001"],
+        }},
+    })
+    assert blocked["outcome"] == "BLOCKED", blocked
+    return blocked["blocker"]
+
+
+def submit_answer(root: Path, execution_id: str, blocker_id: str, answer: str) -> dict:
+    return request(root, "SubmitHumanInput", {
+        "executionId": execution_id,
+        "blockerId": blocker_id,
+        "answer": answer,
+    })
+
+
+def test_semantic_error_has_typed_blocker(root: Path) -> None:
+    started = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    execution_id = started["executionId"]
+    rejected = proposal(root, execution_id, "invalid-semantic-field", "plan_draft", {
+        "implementationPlan": [{
+            "title": "", "actions": ["Изменить поведение."], "files": ["src/runtime.py"],
+        }],
+        "mutationPaths": ["src"],
+        "verification": [{"kind": "command", "value": "python3 -V"}],
+    })
+    assert_error(rejected, "SEMANTIC_FIELD_INVALID")
+    assert rejected["blocker"]["blockerKind"] == "contract_conflict", rejected
+
+
+def test_block_execution_is_atomic_with_human_resume(root: Path) -> None:
+    execution_id = start_execution(root, "PROJECT RECONCILE")["executionId"]
+    entered = threading.Event()
+    release = threading.Event()
+    second_done = threading.Event()
+    original = control_api.block_execution
+
+    def delayed_block(*args, **kwargs):
+        entered.set()
+        assert release.wait(5), "timed out waiting for concurrent resume"
+        return original(*args, **kwargs)
+
+    def human_cycle():
+        blocked = request(root, "BlockExecution", {
+            "executionId": execution_id,
+            "reasonCode": "HUMAN_INPUT_REQUIRED",
+            "message": "Второй blocker",
+            "details": {"question": {
+                "id": "q-atomic-race", "prompt": "Ответ", "choices": [], "affectedArtifacts": [],
+            }},
+        })
+        if blocked["outcome"] != "BLOCKED" or "blockedBy" not in blocked:
+            second_done.set()
+            return blocked
+        result = submit_answer(root, execution_id, blocked["blocker"]["blockerId"], "Ответ")
+        second_done.set()
+        return result
+
+    with patch("control_api.block_execution", delayed_block):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(request, root, "BlockExecution", {
+                "executionId": execution_id,
+                "reasonCode": "OUT_OF_SCOPE_MUTATION",
+                "message": "Первый blocker",
+                "details": {},
+            })
+            assert entered.wait(5)
+            second = pool.submit(human_cycle)
+            second_done.wait(0.2)
+            release.set()
+            first_result = first.result(timeout=10)
+            second_result = second.result(timeout=10)
+    assert first_result["outcome"] == "BLOCKED", first_result
+    assert first_result["blocker"]["blockerKind"] == "out_of_scope_mutation", first_result
+    assert_error(second_result, "STALE_SEMANTIC_RESULT")
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    assert status["outcome"] == "BLOCKED", status
+    assert status["blocker"] == first_result["blocker"], status
+    assert status["commandStatus"] == "blocked", status
+
+
+def test_non_resumable_blockers(root: Path) -> None:
+    started = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    execution_id = started["executionId"]
+    oversized = request(root, "BlockExecution", {
+        "executionId": execution_id,
+        "reasonCode": "OUT_OF_SCOPE_MUTATION",
+        "message": "x" * control_api.MAX_DETAILS_BYTES,
+        "details": {},
+    })
+    assert_error(oversized, "DETAILS_TOO_LARGE")
+    assert oversized["blocker"]["blockerKind"] == "budget_exhausted", oversized
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    assert status["outcome"] == "RUNNING", status
+
+    invalid_question = request(root, "BlockExecution", {
+        "executionId": execution_id,
+        "reasonCode": "OUT_OF_SCOPE_MUTATION",
+        "message": "Есть вне-scope файл.",
+        "details": {"question": {
+            "id": "q-forbidden", "prompt": "Недопустимый вопрос", "choices": [], "affectedArtifacts": [],
+        }},
+    })
+    assert_error(invalid_question, "BLOCKER_INVALID")
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    assert status["outcome"] == "RUNNING", status
+
+    blocked = request(root, "BlockExecution", {
+        "executionId": execution_id,
+        "reasonCode": "SIDE_EFFECT_RECOVERY_AMBIGUOUS",
+        "message": "Side effect не подтверждён.",
+        "details": {"operation": "push"},
+    })
+    blocker = blocked["blocker"]
+    assert blocker == {
+        "blockerId": blocker["blockerId"],
+        "blockerKind": "external_effect_ambiguous",
+        "resumableAfterInput": False,
+    }, blocked
+    answer = submit_answer(root, execution_id, blocker["blockerId"], "Продолжи")
+    assert_error(answer, "BLOCKER_NOT_RESUMABLE")
+    retry = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert_error(retry, "BLOCKER_RETRY_FORBIDDEN")
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    assert status["executionId"] == execution_id, status
+    assert status["blocker"] == blocker, status
+
+
+def test_question_validation_and_unknown_blocker(root: Path) -> None:
+    started = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    execution_id = started["executionId"]
+    valid_question = {
+        "id": "q-valid", "prompt": "Выбери ответ", "choices": [], "affectedArtifacts": [],
+    }
+    invalid_questions = [
+        None,
+        "Текстовый вопрос",
+        {**valid_question, "extra": "forbidden"},
+        {**valid_question, "choices": [""]},
+        {**valid_question, "affectedArtifacts": ["REQ-001", "REQ-001"]},
+    ]
+    for question in invalid_questions:
+        details = {} if question is None else {"question": question}
+        rejected = request(root, "BlockExecution", {
+            "executionId": execution_id,
+            "reasonCode": "HUMAN_INPUT_REQUIRED",
+            "message": "Нужен ответ.",
+            "details": details,
+        })
+        assert_error(rejected, "BLOCKER_INVALID")
+        status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+        assert status["outcome"] == "RUNNING", status
+
+    blocked = request(root, "BlockExecution", {
+        "executionId": execution_id,
+        "reasonCode": "FUTURE_UNKNOWN_REASON",
+        "message": "Новый код ещё не классифицирован.",
+        "details": {},
+    })
+    assert blocked["blocker"]["blockerKind"] == "unrecoverable_state", blocked
+    assert blocked["blocker"]["resumableAfterInput"] is False, blocked
+    retry = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert_error(retry, "BLOCKER_RETRY_FORBIDDEN")
+
+
+def test_human_input_crash_before_resume(root: Path) -> None:
+    execution_id = start_execution(root, "PROJECT RECONCILE")["executionId"]
+    blocker = block_human(root, execution_id, "q-before-resume")
+    try:
+        with patch("control_api.resume_human_execution", side_effect=KeyboardInterrupt("crash before resume")):
+            submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("crash before resume was not injected")
+    recovered = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert recovered["outcome"] == "SEMANTIC", recovered
+    status = load_status(root, read_only=True)
+    execution = next(item for item in status["executions"] if item["executionId"] == execution_id)
+    assert execution["current"]["attempt"] == 2, execution
+
+
+def test_root_human_input_increments_attempt_once(root: Path) -> None:
+    execution_id = start_execution(root, "PROJECT RECONCILE")["executionId"]
+    blocker = block_human(root, execution_id, "q-root-attempt")
+    continued = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert continued["outcome"] == "SEMANTIC", continued
+    status = load_status(root, read_only=True)
+    execution = next(item for item in status["executions"] if item["executionId"] == execution_id)
+    assert execution["current"]["attempt"] == 2, execution
+
+
+def test_human_input_retry_after_transition_is_stale(root: Path) -> None:
+    execution_id = ready_implementation(root, "human-input-moved")
+    blocker = block_human(root, execution_id, "q-moved-command")
+    original = control_api._save_receipt
+    def crash_after_resume(receipt_root, receipt):
+        if receipt.get("proposalKind") == "human_input" and receipt.get("state") == "completed":
+            raise KeyboardInterrupt("crash after human-input resume")
+        original(receipt_root, receipt)
+    try:
+        with patch("control_api._save_receipt", crash_after_resume):
+            submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("human-input crash was not injected")
+    (root / "src").mkdir(exist_ok=True)
+    (root / "src/runtime.py").write_text("VALUE = 1\n", encoding="utf-8")
+    moved = proposal(root, execution_id, "human-input-moved-result", "execution_result", {"result": "SUCCESS"})
+    assert moved["handoff"]["command"] == "STEP REVIEW STEP-001", moved
+    stale = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert_error(stale, "STALE_HUMAN_INPUT")
+    receipt = control_api._load_receipt(root, control_api._human_input_receipt_id(execution_id, blocker["blockerId"]))
+    assert receipt["state"] == "resume_started", receipt
+    assert "response" not in receipt, receipt
+
+
+def test_legacy_non_human_question_remains_readable(root: Path) -> None:
+    execution_id = start_execution(root, "PROJECT RECONCILE")["executionId"]
+    block_execution(root, "PROJECT RECONCILE", expected_execution_id=execution_id, details={
+        "reasonCode": "OUT_OF_SCOPE_MUTATION",
+        "message": "Legacy blocker",
+        "requiresHuman": True,
+        "details": {"question": "legacy free text"},
+    })
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    assert status["outcome"] == "BLOCKED", status
+    assert status["blocker"]["blockerKind"] == "out_of_scope_mutation", status
+    assert "question" not in status["blocker"], status
+    assert status["blockedBy"]["details"]["question"] == "legacy free text", status
+    blockers = request(root, "ListHumanBlockers")
+    assert blockers["blockers"][0]["blocker"] == status["blocker"], blockers
+
+
+def test_legacy_human_blocker_resumes_and_replays(root: Path) -> None:
+    execution_id = start_execution(root, "PROJECT RECONCILE")["executionId"]
+    block_execution(root, "PROJECT RECONCILE", expected_execution_id=execution_id, details={
+        "reasonCode": "HUMAN_INPUT_REQUIRED",
+        "message": "Legacy human blocker",
+        "requiresHuman": True,
+        "details": {"question": "Старый текстовый вопрос"},
+    })
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    blocker = status["blocker"]
+    assert blocker["question"]["id"] == "q-legacy", status
+    continued = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert continued["outcome"] == "SEMANTIC", continued
+    repeated = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert repeated["receipt"]["reused"] is True, repeated
+
+
+def test_legacy_human_blocker_budget_is_checked(root: Path) -> None:
+    execution_id = start_execution(root, "PROJECT RECONCILE")["executionId"]
+    block_execution(root, "PROJECT RECONCILE", expected_execution_id=execution_id, details={
+        "reasonCode": "HUMAN_INPUT_REQUIRED",
+        "message": "Legacy human blocker",
+        "requiresHuman": True,
+        "details": {"question": "Старый вопрос"},
+    })
+    status_path = root / ".harness/local/execution/execution-status.json"
+    persisted = json.loads(status_path.read_text(encoding="utf-8"))
+    execution = next(item for item in persisted["executions"] if item["executionId"] == execution_id)
+    execution["blockedBy"]["details"]["question"] = "x" * control_api.MAX_DETAILS_BYTES
+    status_path.write_text(json.dumps(persisted), encoding="utf-8")
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    continued = submit_answer(root, execution_id, status["blocker"]["blockerId"], "Ответ")
+    assert_error(continued, "DETAILS_TOO_LARGE")
+    assert continued["blocker"]["blockerKind"] == "budget_exhausted", continued
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    assert status["outcome"] == "BLOCKED", status
+
+
+def test_root_step_run_crash_replays_with_one_attempt(root: Path) -> None:
+    task = root / "planning/tasks/STEP-001.md"
+    task.write_text(
+        task.read_text(encoding="utf-8").replace("type: implementation", "type: adr", 1),
+        encoding="utf-8",
+    )
+    git(root, "add", "planning/tasks/STEP-001.md")
+    git(root, "commit", "-qm", "ADR root fixture")
+    started = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert started["handoff"]["command"] == "STEP RUN STEP-001", started
+    execution_id = started["executionId"]
+    blocker = block_human(root, execution_id, "q-root-step-run")
+    original = control_api._save_receipt
+    def crash_after_resume(receipt_root, receipt):
+        if receipt.get("proposalKind") == "human_input" and receipt.get("state") == "completed":
+            raise KeyboardInterrupt("crash after root STEP RUN resume")
+        original(receipt_root, receipt)
+    try:
+        with patch("control_api._save_receipt", crash_after_resume):
+            submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("root STEP RUN crash was not injected")
+    recovered = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert recovered["outcome"] == "SEMANTIC", recovered
+    status = load_status(root, read_only=True)
+    execution = next(item for item in status["executions"] if item["executionId"] == execution_id)
+    assert execution["current"]["command"] == "STEP RUN STEP-001", execution
+    assert execution["current"]["attempt"] == 2, execution
+    assert execution["humanInput"]["attempt"] == 2, execution
+
+
+def test_coding_root_step_run_uses_orchestration(root: Path) -> None:
+    execution_id = start_execution(root, "STEP RUN STEP-001")["executionId"]
+    blocker = block_human(root, execution_id, "q-coding-root")
+    continued = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert continued["outcome"] == "SEMANTIC", continued
+    assert continued["handoff"]["command"] == "STEP PLAN STEP-001", continued
+    status = load_status(root, read_only=True)
+    execution = next(item for item in status["executions"] if item["executionId"] == execution_id)
+    assert execution["current"]["command"] == "STEP PLAN STEP-001", execution
+    assert execution["current"]["attempt"] == 1, execution
+    assert "humanInput" not in execution, execution
+
+
+def test_completed_human_input_is_stale_after_new_blocker(root: Path) -> None:
+    execution_id = start_execution(root, "PROJECT RECONCILE")["executionId"]
+    first = block_human(root, execution_id, "q-first-completed")
+    continued = submit_answer(root, execution_id, first["blockerId"], "Первый ответ")
+    assert continued["outcome"] == "SEMANTIC", continued
+    second = block_human(root, execution_id, "q-second-completed")
+    replay = submit_answer(root, execution_id, first["blockerId"], "Первый ответ")
+    assert_error(replay, "STALE_HUMAN_INPUT")
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    assert status["outcome"] == "BLOCKED", status
+    assert status["blocker"]["blockerId"] == second["blockerId"], status
+
+
+def test_coding_root_step_run_crash_replays(root: Path) -> None:
+    execution_id = start_execution(root, "STEP RUN STEP-001")["executionId"]
+    blocker = block_human(root, execution_id, "q-coding-root-crash")
+    original = control_api._save_receipt
+    def crash_after_transition(receipt_root, receipt):
+        if receipt.get("proposalKind") == "human_input" and receipt.get("state") == "completed":
+            raise KeyboardInterrupt("crash after coding root transition")
+        original(receipt_root, receipt)
+    try:
+        with patch("control_api._save_receipt", crash_after_transition):
+            submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("coding root crash was not injected")
+    status = load_status(root, read_only=True)
+    execution = next(item for item in status["executions"] if item["executionId"] == execution_id)
+    assert execution["current"]["command"] == "STEP PLAN STEP-001", execution
+    recovered = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert recovered["outcome"] == "SEMANTIC", recovered
+    assert recovered["handoff"]["command"] == "STEP PLAN STEP-001", recovered
+    assert recovered["handoff"]["humanInput"]["answer"] == "Ответ", recovered
+    repeated = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert repeated["receipt"]["reused"] is True, repeated
+    status = load_status(root, read_only=True)
+    execution = next(item for item in status["executions"] if item["executionId"] == execution_id)
+    assert execution["current"]["attempt"] == 1, execution
+
+
+def test_coding_root_crash_proof_expires_after_external_transition(root: Path) -> None:
+    execution_id = start_execution(root, "STEP RUN STEP-001")["executionId"]
+    blocker = block_human(root, execution_id, "q-coding-root-external")
+    original = control_api._save_receipt
+    def crash_after_transition(receipt_root, receipt):
+        if receipt.get("proposalKind") == "human_input" and receipt.get("state") == "completed":
+            raise KeyboardInterrupt("crash after coding root transition")
+        original(receipt_root, receipt)
+    try:
+        with patch("control_api._save_receipt", crash_after_transition):
+            submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("coding root crash was not injected")
+    drafted = proposal(root, execution_id, "coding-root-external-draft", "plan_draft", {
+        "implementationPlan": [{
+            "title": "Обновить модуль", "actions": ["Изменить поведение."],
+            "files": ["src/runtime.py"],
+        }],
+        "mutationPaths": ["src"],
+        "verification": [{"kind": "command", "value": "python3 -V"}],
+    })
+    assert drafted["writer"]["status"] == "PASS", drafted
+    moved = invoke(review_ready_request(root, execution_id, "coding-root-external-ready"))
+    assert moved["handoff"]["command"] == "STEP IMPLEMENT STEP-001", moved
+    stale = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert_error(stale, "STALE_HUMAN_INPUT")
+
+
+def test_terminal_root_crash_replays(root: Path) -> None:
+    execution_id = start_execution(root, "HARNESS STATUS")["executionId"]
+    blocker = block_human(root, execution_id, "q-terminal-root-crash")
+    original = control_api._save_receipt
+    original_responses = []
+    def crash_after_terminal(receipt_root, receipt):
+        if receipt.get("proposalKind") == "human_input" and receipt.get("state") == "completed":
+            original_responses.append(receipt["response"])
+            raise KeyboardInterrupt("crash after terminal root commit")
+        original(receipt_root, receipt)
+    try:
+        with patch("control_api._save_receipt", crash_after_terminal):
+            submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("terminal root crash was not injected")
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    assert status["outcome"] == "DONE", status
+    recovered = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert recovered["outcome"] == "DONE", recovered
+    assert len(original_responses) == 1, original_responses
+    assert recovered["result"] == original_responses[0], (recovered, original_responses[0])
+    assert recovered["receipt"]["reused"] is False, recovered
+    repeated = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert repeated["receipt"]["reused"] is True, repeated
+
+
+def test_completed_human_receipt_survives_terminal_compaction(root: Path) -> None:
+    execution_id = start_execution(root, "PROJECT RECONCILE")["executionId"]
+    blocker = block_human(root, execution_id, "q-terminal-compaction")
+    continued = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert continued["outcome"] == "SEMANTIC", continued
+    completed = command_dispatch.complete_dispatch(
+        root, "PROJECT RECONCILE", "PROJECT RECONCILE", "FAIL",
+        execution_id=execution_id,
+    )
+    assert completed["status"] == "DONE", completed
+    for index in range(101):
+        current_id = start_execution(root, "PROJECT RECONCILE")["executionId"]
+        terminal = command_dispatch.complete_dispatch(
+            root, "PROJECT RECONCILE", "PROJECT RECONCILE", "FAIL",
+            execution_id=current_id,
+        )
+        assert terminal["status"] == "DONE", (index, terminal)
+    status = load_status(root, read_only=True)
+    assert len(status["recentTerminals"]) == 100, len(status["recentTerminals"])
+    assert all(item["executionId"] != execution_id for item in status["recentTerminals"])
+    replay = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert replay == {**continued, "receipt": {**continued["receipt"], "reused": True}}, replay
+
+
+def test_human_input_proof_expires_after_fix_review_cycle(root: Path) -> None:
+    execution_id, handoff = start_review_handoff(root, "human-proof-cycle")
+    blocker = block_human(root, execution_id, "q-proof-cycle")
+    original = control_api._save_receipt
+    def crash_after_resume(receipt_root, receipt):
+        if receipt.get("proposalKind") == "human_input" and receipt.get("state") == "completed":
+            raise KeyboardInterrupt("crash after REVIEW human-input resume")
+        original(receipt_root, receipt)
+    try:
+        with patch("control_api._save_receipt", crash_after_resume):
+            submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("REVIEW human-input crash was not injected")
+
+    spec = importlib.util.spec_from_file_location(
+        "control_api_human_cycle_fixture", Path(__file__).with_name("semantic-artifacts-self-test.py"),
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    required = handoff["handoff"]["context"]["deterministic"]["specializedReviewGate"]["required"]
+    reviewed = proposal(root, execution_id, "human-proof-cycle-review", "step_review", {
+        "verdict": "fail",
+        "findings": [module.valid_finding()],
+        "verificationObservations": "Verification PASS проверен.",
+        "rationale": "Подтверждён один material defect.",
+        "specializedReviews": {
+            kind: {"status": "pass", "evidence": "Scoped obligations проверены."}
+            for kind in required
+        },
+    })
+    assert reviewed["handoff"]["command"] == "STEP FIX STEP-001", reviewed
+    fixed = proposal(root, execution_id, "human-proof-cycle-fix", "execution_result", {"result": "SUCCESS"})
+    assert fixed["handoff"]["command"] == "STEP REVIEW STEP-001", fixed
+    resumed = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert resumed["handoff"]["command"] == "STEP REVIEW STEP-001", resumed
+    status = load_status(root, read_only=True)
+    execution = next(item for item in status["executions"] if item["executionId"] == execution_id)
+    assert execution["current"]["attempt"] == 2, execution
+    stale = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert_error(stale, "STALE_HUMAN_INPUT")
+
+
+def test_human_input_checks_intent_basis(root: Path) -> None:
+    started = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    execution_id = started["executionId"]
+    blocker = block_human(root, execution_id, "q-intent")
+    task = root / "planning/tasks/STEP-001.md"
+    task.write_text(
+        task.read_text(encoding="utf-8").replace(
+            "Implement intent-aware resume.", "Changed contract while waiting for input.", 1,
+        ),
+        encoding="utf-8",
+    )
+    continued = submit_answer(root, execution_id, blocker["blockerId"], "Изменить контракт")
+    assert continued["outcome"] == "BLOCKED", continued
+    assert continued["result"]["reasonCode"] == "TASK_CONTRACT_CHANGED", continued
+    assert continued["blocker"]["blockerKind"] == "contract_conflict", continued
+    repeated = submit_answer(root, execution_id, blocker["blockerId"], "Изменить контракт")
+    assert repeated == {**continued, "receipt": {**continued["receipt"], "reused": True}}, repeated
+
+
+def test_human_input_crash_recovery(root: Path) -> None:
+    started = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    execution_id = started["executionId"]
+    blocker = block_human(root, execution_id, "q-crash")
+    original = control_api._save_receipt
+    def crash_after_resume(receipt_root, receipt):
+        if receipt.get("proposalKind") == "human_input" and receipt.get("state") == "completed":
+            raise KeyboardInterrupt("crash after human-input resume")
+        original(receipt_root, receipt)
+    try:
+        with patch("control_api._save_receipt", crash_after_resume):
+            submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("human-input crash was not injected")
+    recovered = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert recovered["outcome"] == "SEMANTIC", recovered
+    assert recovered["receipt"]["reused"] is False, recovered
+    repeated = submit_answer(root, execution_id, blocker["blockerId"], "Ответ")
+    assert repeated["receipt"]["reused"] is True, repeated
+
+
+def test_human_input_state_is_bounded(root: Path) -> None:
+    execution_id = start_execution(root, "PROJECT RECONCILE")["executionId"]
+    with patch("control_api.MAX_PROPOSAL_RECEIPTS", 3):
+        for index in range(3):
+            blocker = block_human(root, execution_id, f"q-bounded-{index}")
+            continued = submit_answer(root, execution_id, blocker["blockerId"], f"secret-answer-{index}")
+            assert continued["outcome"] == "SEMANTIC", continued
+        blocker = block_human(root, execution_id, "q-bounded-limit")
+        limited = submit_answer(root, execution_id, blocker["blockerId"], "secret-answer-limit")
+        assert_error(limited, "PROPOSAL_RECEIPT_LIMIT")
+    receipts = list((root / ".harness/local/execution/control-receipts").glob("*.json"))
+    assert len(receipts) <= 3, receipts
+    status_bytes = (root / ".harness/local/execution/execution-status.json").read_bytes()
+    assert len(status_bytes) < 128 * 1024, len(status_bytes)
+    assert b"secret-answer" not in status_bytes
 
 
 def audit_payload() -> dict:
@@ -953,6 +1653,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="control-api-") as tmp:
         root = Path(tmp).resolve()
         fixture(root)
+        test_reason_code_mapping()
         test_envelope_and_roots(root)
         test_cli_errors(root)
     with tempfile.TemporaryDirectory(prefix="control-api-step-") as tmp:
@@ -991,6 +1692,27 @@ def main() -> int:
         test_review_completion_blocked,
         test_stale_proof_after_legacy_completion,
         test_review_completion_checks_intent_drift,
+        test_semantic_error_has_typed_blocker,
+        test_block_execution_is_atomic_with_human_resume,
+        test_non_resumable_blockers,
+        test_question_validation_and_unknown_blocker,
+        test_human_input_crash_before_resume,
+        test_root_human_input_increments_attempt_once,
+        test_human_input_retry_after_transition_is_stale,
+        test_legacy_non_human_question_remains_readable,
+        test_legacy_human_blocker_resumes_and_replays,
+        test_legacy_human_blocker_budget_is_checked,
+        test_root_step_run_crash_replays_with_one_attempt,
+        test_coding_root_step_run_uses_orchestration,
+        test_completed_human_input_is_stale_after_new_blocker,
+        test_coding_root_step_run_crash_replays,
+        test_coding_root_crash_proof_expires_after_external_transition,
+        test_terminal_root_crash_replays,
+        test_completed_human_receipt_survives_terminal_compaction,
+        test_human_input_proof_expires_after_fix_review_cycle,
+        test_human_input_checks_intent_basis,
+        test_human_input_crash_recovery,
+        test_human_input_state_is_bounded,
         test_out_of_scope_untracked_is_not_cached,
         test_out_of_scope_rename_checks_destination,
         test_out_of_scope_symlink_escape,

@@ -83,7 +83,7 @@ python3 .harness/tools/control-api.py < request.json
 }
 ```
 
-Schema v1 поддерживает только `projectRoot == gitRoot`; realpath обязан совпасть с фактическим Git root. Multi-project context получает `UNSUPPORTED_MULTI_PROJECT_CONTEXT`, symlink escape и root mismatch — typed `BLOCKED` без fallback на `cwd`. Операции: `GetProjectContext`, `StartOrResumeStepRun`, `GetExecutionStatus`, `GetCurrentHandoff`, `SubmitSemanticProposal`, `BlockExecution`, `ListHumanBlockers`.
+Schema v1 поддерживает только `projectRoot == gitRoot`; realpath обязан совпадать с фактическим Git root. Multi-project context получает `UNSUPPORTED_MULTI_PROJECT_CONTEXT`, symlink escape и root mismatch — typed `BLOCKED` без fallback на `cwd`. Операции: `GetProjectContext`, `StartOrResumeStepRun`, `GetExecutionStatus`, `GetCurrentHandoff`, `SubmitSemanticProposal`, `BlockExecution`, `ListHumanBlockers`, `SubmitHumanInput`.
 
 Новый unattended RUN требует валидные STEP `mutation_paths`. Если worktree уже грязный, `GetProjectContext` возвращает exact `inputSnapshot`; вызывающий процесс обязан проверить и передать его в `StartOrResumeStepRun`, иначе получит `DIRTY_IMPLEMENTATION_BASELINE`. Это явное подтверждение исходного состояния, а не разрешение смешивать последующие правки вне scope.
 
@@ -92,6 +92,12 @@ Schema v1 поддерживает только `projectRoot == gitRoot`; realpa
 Writer и последующий completion/resolution выполняются под общим `execution_state_lock`. Receipt связывает SHA-256 canonical payload с `proposalId`: повтор тех же bytes возвращает сохранённый outcome без второго writer/commit; другие bytes получают `PROPOSAL_ID_COLLISION`. Immutable report reservation, publication и recovery используют тот же ledger-протокол `create_durable_report`. Fault injection и cross-process concurrency проверяются `control-api-self-test.py`.
 
 Ответ содержит `outcome/status`, `executionId`, `handoff` либо `result`; отказ — `error.code/category/message/retryable/requiresHuman` и optional bounded `details`, без raw traceback. `harness-dispatch.py start/complete` вызывает те же `control_api.start_command/complete_command`; CTS и старый интерактивный workflow не меняются.
+
+Каждый `BLOCKED` дополнительно содержит нормализованный `blocker` с закрытым `blockerKind`: `human_input`, `contract_conflict`, `environment`, `external_effect_ambiguous`, `budget_exhausted`, `out_of_scope_mutation`, `policy_forbidden` или `unrecoverable_state`. Прежний `reasonCode` сохраняется. `resumableAfterInput` вычисляется Core и истинно только для `human_input`; неизвестный reason code получает `unrecoverable_state`, поэтому автоматический retry не разрешается по тексту ошибки.
+
+`BlockExecution` для `human_input` требует `details.question` с exact полями `id/prompt/choices/affectedArtifacts`; для остальных kinds вопрос запрещён. Вместе с blocker сохраняется стабильный `blockerId`, а размер всей структуры ограничен общим details budget 16 KiB. `ListHumanBlockers` возвращает тот же normalized object без полного диалога.
+
+`SubmitHumanInput` принимает exact `executionId`, `blockerId` и строковый `answer`; при непустом `choices` ответ обязан входить в список. Успешный вызов возобновляет тот же execution и добавляет ответ только в следующий handoff. Повтор тех же canonical bytes идемпотентен; другой execution, сменившийся blocker или другой ответ на старый blocker получает `STALE_HUMAN_INPUT`. Перед продолжением Core повторно применяет Intent Basis и progress guards, поэтому изменение REQ/ADR/STEP/OQ или Ready plan возвращает свежий typed blocker вместо молчаливого обновления basis. `external_effect_ambiguous`, `policy_forbidden` и `unrecoverable_state` нельзя продолжить ответом или автоматическим новым unattended RUN.
 
 ### 0.4. Цепочки
 
