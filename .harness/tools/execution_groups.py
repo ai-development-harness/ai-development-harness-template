@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic contract for optional STEP execution groups."""
 from __future__ import annotations
+import os
 import re
 from typing import Any
 
@@ -31,8 +32,10 @@ def _strings(value: Any, label: str, *, required: bool=False) -> list[str]:
         raise ExecutionGroupError(f"{label} must not be empty")
     return result
 
-def _path(value: Any, label: str) -> str:
+def _path(value: Any, label: str, *, allow_root: bool = True) -> str:
     path=_text(value,label)
+    if "\x00" in path:
+        raise ExecutionGroupError(f"{label} must not contain NUL")
     if "\\" in path:
         raise ExecutionGroupError(f"{label} must use repository-relative POSIX separators")
     if path.startswith("/") or re.match(r"^[A-Za-z]:",path):
@@ -47,7 +50,46 @@ def _path(value: Any, label: str) -> str:
         raise ExecutionGroupError(
             f"{label} must not contain empty, '.' or '..' segments"
         )
+    if path=="." and not allow_root:
+        raise ExecutionGroupError(f"{label} must not grant the whole repository through '.'")
     return path
+
+def normalize_step_mutation_paths(value: Any, label: str = "mutation_paths") -> list[str]:
+    if not isinstance(value,list) or not value:
+        raise ExecutionGroupError(f"{label} must be a non-empty array")
+    paths=[_path(item,f"{label}[{index}]",allow_root=False) for index,item in enumerate(value)]
+    folded=[path.casefold() for path in paths]
+    if len(set(folded))!=len(folded):
+        raise ExecutionGroupError(f"{label} contains duplicate path/prefix")
+    return paths
+
+def mutation_path_contains(paths: list[str], candidate: str) -> bool:
+    key=candidate.casefold() if os.name=="nt" else candidate
+    for path in paths:
+        base=path.casefold() if os.name=="nt" else path
+        if key==base or key.startswith(base+"/"):
+            return True
+    return False
+
+TRUST_BOUNDARY_PATHS = (
+    ".harness/tools",
+    ".harness/command-transitions.json",
+    ".harness/harness-policy.toml",
+    ".harness/git-policy.toml",
+    ".harness/harness-update.toml",
+    ".claude/settings.json",
+    ".codex",
+    ".github/workflows",
+)
+
+def trust_boundary_violations(paths: list[str]) -> list[str]:
+    return [path for path in paths if any(mutation_paths_overlap(path,boundary) for boundary in TRUST_BOUNDARY_PATHS)]
+
+def validate_group_mutation_subset(groups: list[dict[str,Any]], step_paths: list[str]) -> None:
+    for group in groups:
+        for path in group["mutationPaths"]:
+            if not mutation_path_contains(step_paths,path):
+                raise ExecutionGroupError(f"{group['id']}.mutationPaths path is outside STEP mutation_paths: {path}")
 
 def mutation_paths_overlap(left: str, right: str) -> bool:
     # Conservative across case-sensitive and case-insensitive worktrees.
@@ -67,7 +109,7 @@ def _depends_transitively(by_id: dict[str,dict[str,Any]], group_id: str, depende
         stack.extend(by_id[current]["dependsOn"])
     return False
 
-def normalize_execution_groups(value: Any, step_count: int) -> list[dict[str,Any]]:
+def normalize_execution_groups(value: Any, step_count: int, *, step_mutation_paths: list[str] | None = None) -> list[dict[str,Any]]:
     if value is None or value==[] or value=={}:
         return []
     if isinstance(value,dict):
@@ -158,6 +200,8 @@ def normalize_execution_groups(value: Any, step_count: int) -> list[dict[str,Any
                 for rp in right["mutationPaths"]:
                     if mutation_paths_overlap(lp,rp):
                         raise ExecutionGroupError(f"parallel execution groups have overlapping mutation surfaces: {left['id']}:{lp} <-> {right['id']}:{rp}")
+    if step_mutation_paths is not None:
+        validate_group_mutation_subset(groups,step_mutation_paths)
     return groups
 
 def execution_groups_to_storage(groups: list[dict[str,Any]]) -> dict[str,dict[str,Any]]:
@@ -193,4 +237,4 @@ def dependency_layers(groups: list[dict[str,Any]]) -> list[list[str]]:
         for gid in ready: del remaining[gid]
     return layers
 
-__all__=["ExecutionGroupError","dependency_layers","execution_groups_to_storage","implementation_plan_step_count","mutation_paths_overlap","normalize_execution_groups","topological_group_order"]
+__all__=["ExecutionGroupError","TRUST_BOUNDARY_PATHS","dependency_layers","execution_groups_to_storage","implementation_plan_step_count","mutation_path_contains","mutation_paths_overlap","normalize_execution_groups","normalize_step_mutation_paths","topological_group_order","trust_boundary_violations","validate_group_mutation_subset"]

@@ -35,12 +35,14 @@ from execution_status import (
     complete_command,
     execution_state_lock,
     git_commit_completion_proven,
+    implementation_baseline_for_step,
     load_status,
     resolve_execution,
     normalize_single_command,
     portable_plan_recheck_proven,
     resolve_root,
     running_command_for,
+    review_reports,
     stamp_review_expectation,
     start_execution,
 )
@@ -59,7 +61,14 @@ from harness_ux import (
     step_show,
 )
 from local_cleanup import cleanup, temporary_directory
-from planning_contract import step_completion_proof, output_declaration_issues, read_task
+from planning_contract import (
+    implementation_task_fingerprint,
+    mutation_path_realpath_violations,
+    step_completion_proof,
+    output_declaration_issues,
+    mutation_scope_issues,
+    read_task,
+)
 from harness_config import task_directory
 from document_contract import STEP_ID_RE
 from step_context import build_step_context
@@ -67,6 +76,9 @@ from step_next import resolve_step_action, resolve_step_next
 from verification import run_step_verification, write_verification_evidence, verification_freshness
 from operational_reports import COMMAND_KINDS, operational_completion_blocker
 from fix_delta import capture_fix, complete_fix, review_scope, request_full_review, FixDeltaError
+from execution_groups import mutation_path_contains, trust_boundary_violations
+from projection_contract import projection_targets
+from review_contract import changed_paths_between_mutation_snapshots, worktree_mutation_snapshot
 
 
 SCHEMA_VERSION = 1
@@ -193,6 +205,102 @@ def _step_run_completion_gate(
         "reasonCode": "STEP_COMPLETION_PROOF_FAILED",
         "details": {"reasons": proof.get("reasons", [])},
     }
+
+
+def _mutation_scope_before_completion(
+    root: Path,
+    root_command: str,
+    command: str,
+    result: str,
+    execution_id: str,
+) -> dict[str, Any] | None:
+    if result not in {"SUCCESS", "PASS"}:
+        return None
+    route = route_command(root, command)
+    if route.get("domain") != "STEP" or route.get("operation") not in {"IMPLEMENT", "FIX"}:
+        return None
+    step_id = str(route.get("target") or "")
+    task = read_task(root, step_id)
+    baseline = implementation_baseline_for_step(root, step_id)
+    declared_now = task["frontmatter"].get("mutation_paths")
+    if baseline is None:
+        if declared_now is None:
+            return None
+        return {
+            "schemaVersion": SCHEMA_VERSION, "status": "BLOCKED",
+            "rootCommand": root_command, "command": command, "executionId": execution_id,
+            "reasonCode": "IMPLEMENTATION_BASELINE_MISSING",
+        }
+    paths = baseline.get("mutationPaths")
+    if paths is None:
+        return None
+    snapshot = baseline.get("worktreeSnapshot")
+    if not isinstance(snapshot, dict):
+        return {
+            "schemaVersion": SCHEMA_VERSION, "status": "BLOCKED",
+            "rootCommand": root_command, "command": command, "executionId": execution_id,
+            "reasonCode": "IMPLEMENTATION_BASELINE_INVALID",
+        }
+    try:
+        current = worktree_mutation_snapshot(root)
+        if current["gitHead"] != baseline["gitHead"]:
+            raise ValueError("Git HEAD changed during implementation")
+        changed = changed_paths_between_mutation_snapshots(snapshot, current)
+    except (OSError, ValueError) as exc:
+        return {
+            "schemaVersion": SCHEMA_VERSION, "status": "BLOCKED",
+            "rootCommand": root_command, "command": command, "executionId": execution_id,
+            "reasonCode": "MUTATION_SCOPE_UNAVAILABLE", "message": str(exc)[:2048],
+        }
+
+    task_rel = task["path"].resolve().relative_to(root.resolve()).as_posix()
+    task_unchanged = implementation_task_fingerprint(task) == baseline.get("taskFingerprint")
+    before_reports = set(baseline.get("reviewReportsBefore") or [])
+    canonical_reports = {
+        item["path"] for item in review_reports(root, step_id)
+        if item["path"] not in before_reports
+    }
+    try:
+        expected_projections = projection_targets(root)
+    except Exception:
+        expected_projections = {}
+    canonical_projections: set[str] = set()
+    for path, expected in expected_projections.items():
+        try:
+            if path.is_file() and path.read_text(encoding="utf-8") == expected:
+                canonical_projections.add(path.resolve().relative_to(root.resolve()).as_posix())
+        except (OSError, UnicodeError, ValueError):
+            continue
+
+    violations: set[str] = set(trust_boundary_violations(changed))
+    violations.update(mutation_path_realpath_violations(root, paths))
+    for path in changed:
+        if path == task_rel and task_unchanged:
+            continue
+        if path in canonical_reports or path in canonical_projections:
+            continue
+        try:
+            (root / path).resolve().relative_to(root.resolve())
+        except (OSError, ValueError):
+            violations.add(path)
+            continue
+        if not mutation_path_contains(paths, path):
+            violations.add(path)
+    if not task_unchanged and task_rel not in violations:
+        violations.add(task_rel)
+    if violations:
+        ordered = sorted(violations)
+        return {
+            "schemaVersion": SCHEMA_VERSION, "status": "BLOCKED",
+            "rootCommand": root_command, "command": command, "executionId": execution_id,
+            "reasonCode": "OUT_OF_SCOPE_MUTATION",
+            "details": {
+                "violatingPaths": ordered[:32],
+                "truncatedViolatingPaths": max(0, len(ordered) - 32),
+            },
+            "message": "Implementation changed paths outside the frozen STEP mutation scope; files were left untouched",
+        }
+    return None
 
 
 def _verification_before_completion(
@@ -1236,6 +1344,12 @@ def complete_dispatch(
         if early is not None:
             return early
 
+        early = _mutation_scope_before_completion(
+            root, root_command, command, result, execution_id,
+        )
+        if early is not None:
+            return early
+
         early, completion_details = _verification_before_completion(
             root,
             root_command,
@@ -1272,6 +1386,14 @@ def complete_dispatch(
                             "rootCommand": root_command, "command": command,
                             "executionId": execution_id, "reasonCode": "OUTPUT_DECLARATIONS_REQUIRED",
                             "issues": issues, "remediation": "Уточни outputs в owning STEP contract до PLAN"}
+                scope_issues = [f"{target}: {issue}" for target in targets
+                                for issue in mutation_scope_issues(root, read_task(root, target), required=True)]
+                if scope_issues:
+                    return {"schemaVersion": SCHEMA_VERSION, "status": "BLOCKED",
+                            "rootCommand": root_command, "command": command,
+                            "executionId": execution_id, "reasonCode": "MUTATION_PATHS_INVALID",
+                            "issues": scope_issues[:32],
+                            "remediation": "Задай непустые repository-relative mutation_paths в owning STEP"}
             if (
                 result in {"SUCCESS", "PASS"}
                 and completed_route.get("domain") == "STEP"

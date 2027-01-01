@@ -14,6 +14,7 @@ description: Convert a short user request into a versioned, traceable, dependenc
   - protocol-English `type` / `priority`;
   - `phase`;
   - strict lists `depends_on`, `requirements`, `adrs`, `architecture_refs`, `risk_flags`;
+  - обязательный непустой `mutation_paths`: repository-relative prefixes без glob, `.` и `..`; он является machine mutation contract, а Markdown Mutation policy — его пояснением;
   - optional `adr_outputs` — точные ADR IDs результатов только для `type: adr`, объявленные до создания ADR; внешние ADR остаются в `adrs` входами (#360);
   - optional `architecture_outputs` — точное подмножество `architecture_refs`, которое STEP должен изменить как результат; объяви до PLAN, сохрани остальные refs входами (#360);
   - `plan.status: not_planned`.

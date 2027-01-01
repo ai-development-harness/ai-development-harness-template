@@ -54,7 +54,7 @@ def main() -> int:
         fixture.write(path, original)
         assert output_declaration_issues(root, read_task(root, "STEP-001"), planned_files=["docs/adr/ADR-001.md#decision"])
         fixture.write(path, architecture_step)
-        payload = {"implementationPlan": [{"title": "Обновить описание", "actions": ["Синхронизировать результат."], "files": ["docs/architecture.md#output"]}], "verification": [{"kind": "command", "value": "python3 -V"}]}
+        payload = {"implementationPlan": [{"title": "Обновить описание", "actions": ["Синхронизировать результат."], "files": ["docs/architecture.md#output"]}], "verification": [{"kind": "command", "value": "python3 -V"}], "mutationPaths": ["docs"]}
         before = path.read_bytes()
         try:
             write_plan_draft(root, "STEP-001", payload)
@@ -118,10 +118,10 @@ def main() -> int:
         command = "STEP ADD: Создать решение"
         execution = start_execution(root, command)
         new_path = root / "planning/tasks/STEP-002.md"
-        fixture.write(new_path, adr_step.replace("STEP-001", "STEP-002"))
+        fixture.write(new_path, adr_step.replace("STEP-001", "STEP-002").replace("risk_flags:", "mutation_paths:\n  - src\n  - docs\nrisk_flags:"))
         outcome = complete_dispatch(root, command, command, "SUCCESS", execution_id=execution["executionId"])
         assert outcome["reasonCode"] == "OUTPUT_DECLARATIONS_REQUIRED", outcome
-        fixture.write(new_path, declared_adr.replace("STEP-001", "STEP-002"))
+        fixture.write(new_path, declared_adr.replace("STEP-001", "STEP-002").replace("risk_flags:", "mutation_paths:\n  - src\n  - docs\nrisk_flags:"))
         outcome = complete_dispatch(root, command, command, "SUCCESS", execution_id=execution["executionId"])
         assert outcome["status"] == "DONE", outcome
 
@@ -130,7 +130,7 @@ def main() -> int:
         fixture.write(path, adr_step)
         command = "STEP ADD: Обычная задача"
         execution = start_execution(root, command)
-        fixture.write(root / "planning/tasks/STEP-003.md", original.replace("STEP-001", "STEP-003"))
+        fixture.write(root / "planning/tasks/STEP-003.md", original.replace("STEP-001", "STEP-003").replace("risk_flags:", "mutation_paths:\n  - src\n  - docs\nrisk_flags:"))
         outcome = complete_dispatch(root, command, command, "SUCCESS", execution_id=execution["executionId"])
         assert outcome["status"] == "DONE", outcome
 
@@ -140,7 +140,7 @@ def main() -> int:
         config = root / ".harness/manifest.yaml"
         config.write_text(config.read_text(encoding="utf-8") + "execution:\n  maxPlanReviewCycles: 3\n", encoding="utf-8")
         execution = start_execution(root, "STEP PLAN STEP-001")
-        payload = {"implementationPlan": [{"title": "Обновить модуль", "actions": ["Исправить поведение."], "files": ["src/runtime.py"]}], "verification": [{"kind": "command", "value": "python3 -V"}]}
+        payload = {"implementationPlan": [{"title": "Обновить модуль", "actions": ["Исправить поведение."], "files": ["src/runtime.py"]}], "verification": [{"kind": "command", "value": "python3 -V"}], "mutationPaths": ["src"]}
         assert write_plan_draft(root, "STEP-001", payload)["status"] == "PASS"
         review = write_planning_review(root, "STEP-001", {"verdict": "pass", "findings": [], "rationale": "План покрывает критерии."})
         assert review["status"] == "PASS", review

@@ -195,6 +195,7 @@ def review_with_finding(finding: dict) -> None:
 def plan_with_verification(verification: list) -> None:
     write_plan_draft(Path("unused"), "STEP-001", {
         "implementationPlan": [{"title": "Step", "actions": ["Action"]}],
+        "mutationPaths": ["src"],
         "verification": verification,
     })
 
@@ -321,6 +322,7 @@ def main() -> int:
                         "actions": ["Проверить совместный результат writer и regression."],
                     },
                 ],
+                "mutationPaths": ["src", "tests", "docs"],
                 "executionGroups": [
                     {
                         "id": "writer",
@@ -392,6 +394,7 @@ def main() -> int:
                             "actions": ["Создать валидный draft."],
                         }
                     ],
+                    "mutationPaths": ["src"],
                     "verification": [
                         {"kind": "command", "value": "python3 -V"}
                     ],
@@ -506,6 +509,7 @@ def main() -> int:
                     "implementationPlan": [
                         {"title": "x", "actions": ["y"]}
                     ],
+                    "mutationPaths": ["src"],
                     "verification": [{"kind": "command", "value": "python3 -V"}],
                     "unexpected": True,
                 },
@@ -526,6 +530,7 @@ def main() -> int:
                             "actions": ["Would corrupt structure"],
                         }
                     ],
+                    "mutationPaths": ["src"],
                     "verification": [
                         {"kind": "command", "value": "python3 -V"}
                     ],

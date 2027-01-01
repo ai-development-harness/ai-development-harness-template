@@ -812,6 +812,7 @@ Static validator и fingerprint engine для REQ/ADR/OQ/STEP planning model.
 - architecture refs;
 - risk flags;
 - mutation policy structure;
+- optional для legacy, но обязательный для новых STEP `mutation_paths`: непустые normalized prefixes, segment boundaries, realpath containment, subset для execution groups и запрет trust-boundary у product STEP;
 - unresolved placeholders;
 - dependency cycles;
 - type-specific completion proofs: каждый STEP со `status=completed` обязан иметь durable proof; тот же proof используется lifecycle/projections и `STEP IMPLEMENT` runtime gate; completion state не входит в schema-v4 planning basis;
@@ -1065,7 +1066,7 @@ python3 .harness/tools/verify-step.py STEP-NNN --manual-json '[{"check":"...","s
 
 Поддерживаются:
 
-- `plan-draft` — structured Implementation plan + Verification → mutation только соответствующих STEP sections и `plan.status=draft`;
+- `plan-draft` — structured Implementation plan + Verification + обязательный `mutationPaths` → mutation соответствующих STEP sections, top-level `mutation_paths` и `plan.status=draft`;
 - `planning-review` — verdict/findings/rationale → immutable planning-review с exact fingerprints и `execution_id` active `STEP PLAN`; per-execution budget `execution.maxPlanReviewCycles` fail-closed блокирует следующий round после достижения лимита, historical reports других execution в счётчик не входят; PASS atomically handoff-ится в canonical Ready stamp;
 - `step-review` — structured findings/verdict/specialized results → immutable STEP review с exact repository revision и deterministic gate metadata.
 

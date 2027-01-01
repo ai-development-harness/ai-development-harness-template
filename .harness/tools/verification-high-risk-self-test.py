@@ -62,6 +62,7 @@ def plan(root: Path, sid: str, commands: list[str]) -> None:
     """Создать fresh independent planning report штатными writers."""
     episode = start_execution(root, f"STEP PLAN {sid}")
     write_plan_draft(root, sid, {
+        "mutationPaths": ["case"],
         "implementationPlan": [{"title": "Проверить UI и общие зависимости",
                                 "actions": ["Покрыть findings тестами и повторить critical checks."],
                                 "files": ["case/**"]}],
@@ -71,6 +72,8 @@ def plan(root: Path, sid: str, commands: list[str]) -> None:
         "rationale": "Synthetic reviewer: inputs, shared dependencies, critical и external-state policy проверены."})
     assert result["status"] == "PASS", result
     complete_command(root, episode["rootCommand"], f"STEP PLAN {sid}", "SUCCESS")
+    implementation = start_execution(root, f"STEP IMPLEMENT {sid}")
+    complete_command(root, implementation["rootCommand"], f"STEP IMPLEMENT {sid}", "SUCCESS")
     assert not implementation_prerequisite_failures(root, sid)
 
 

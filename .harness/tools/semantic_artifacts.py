@@ -17,7 +17,12 @@ import hashlib
 from typing import Any
 
 from completion_gate import CompletionGateError, evaluate_completion, finalize_step_completion
-from execution_groups import ExecutionGroupError, execution_groups_to_storage, normalize_execution_groups
+from execution_groups import (
+    ExecutionGroupError,
+    execution_groups_to_storage,
+    normalize_execution_groups,
+    normalize_step_mutation_paths,
+)
 from document_contract import (
     atomic_write_text,
     create_durable_report,
@@ -39,6 +44,7 @@ from planning_contract import (
     plan_content_hash,
     planning_context_basis,
     output_declaration_issues,
+    mutation_scope_issues,
     planning_review_reports,
     read_task,
     validate_planning_review_report,
@@ -230,13 +236,17 @@ def _replace_h2_section(body: str, title: str, value: str) -> str:
 def write_plan_draft(root: Path, step_id: str, payload: Any) -> dict[str, Any]:
     """Persist semantic plan/Verification payload without letting model edit metadata."""
     data = _require_object(payload, "plan payload")
-    _exact_keys(data, {"implementationPlan", "verification", "executionGroups"}, "plan payload")
+    _exact_keys(data, {"implementationPlan", "verification", "executionGroups", "mutationPaths"}, "plan payload")
     implementation_steps = _implementation_plan(data.get("implementationPlan"))
     implementation_plan = _render_implementation_plan(implementation_steps)
     try:
-        execution_groups = normalize_execution_groups(data.get("executionGroups"), len(implementation_steps))
+        mutation_paths = normalize_step_mutation_paths(data.get("mutationPaths"), "mutationPaths")
+        execution_groups = normalize_execution_groups(
+            data.get("executionGroups"), len(implementation_steps),
+            step_mutation_paths=mutation_paths,
+        )
     except ExecutionGroupError as exc:
-        raise SemanticArtifactError(str(exc)) from exc
+        raise SemanticArtifactError(str(exc), code="MUTATION_PATHS_INVALID") from exc
     try:
         verification = validate_verification_entries(data.get("verification"))
     except VerificationError as exc:
@@ -275,6 +285,16 @@ def write_plan_draft(root: Path, step_id: str, payload: Any) -> dict[str, Any]:
         "execution_groups": execution_groups_to_storage(execution_groups),
         "context_components": [],
     }
+    meta["mutation_paths"] = mutation_paths
+    scope_task = deepcopy(task)
+    scope_task["frontmatter"] = meta
+    scope_task["sections"]["Implementation plan"] = implementation_plan
+    scope_issues = mutation_scope_issues(root, scope_task, required=True)
+    if scope_issues:
+        raise SemanticArtifactError(
+            "MUTATION_PATHS_INVALID: " + "; ".join(scope_issues),
+            code="MUTATION_PATHS_INVALID",
+        )
     atomic_write_text(task["path"], render_document(meta, body))
 
     # Re-read canonical artifact: return only facts from the persisted version.
@@ -288,6 +308,7 @@ def write_plan_draft(root: Path, step_id: str, payload: Any) -> dict[str, Any]:
         "planContentHash": plan_content_hash(root, step_id),
         "implementationPlan": implementation_steps,
         "executionGroups": execution_groups,
+        "mutationPaths": mutation_paths,
         "verification": verification,
     }
 

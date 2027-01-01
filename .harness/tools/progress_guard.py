@@ -18,7 +18,7 @@ from typing import Any
 
 from completion_gate import acceptance_criteria, deterministic_precheck
 from document_contract import content_hash, stable_hash
-from execution_groups import implementation_plan_step_count, normalize_execution_groups
+from execution_groups import implementation_plan_step_count, normalize_execution_groups, normalize_step_mutation_paths
 from planning_contract import (
     plan_content_hash,
     planning_context_basis,
@@ -160,14 +160,16 @@ def _execution_groups_hash(groups: list[dict[str, Any]]) -> str | None:
 def _activity_scope(
     groups: list[dict[str, Any]],
     operation: str,
+    step_paths: Any = None,
 ) -> set[str] | None:
     # PLAN/REVIEW are semantic/read-only phases: unrelated worktree movement
     # must never reset their stagnation counter.
     if operation in {"PLAN", "REVIEW"}:
         return set()
-    # executionGroups provide the only strict machine-readable mutation
-    # surface today. Without groups retain conservative whole-repository
-    # fallback instead of guessing paths from prose Mutation policy.
+    if step_paths is not None:
+        return set(normalize_step_mutation_paths(step_paths))
+    # Legacy STEP без top-level surface сохраняет прежний group/repository
+    # fallback до явного PLAN с mutation_paths.
     if not groups:
         return None
     return {
@@ -251,7 +253,7 @@ def capture_progress(
     meta = task["frontmatter"]
     plan = meta.get("plan") if isinstance(meta.get("plan"), dict) else {}
     groups = _execution_groups(task)
-    activity_scope = _activity_scope(groups, operation)
+    activity_scope = _activity_scope(groups, operation, meta.get("mutation_paths"))
 
     proof = step_completion_proof(root, step_id)
     review = latest_review(root, step_id)

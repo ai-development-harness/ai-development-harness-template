@@ -60,10 +60,10 @@ Activity signal отделён от material progress и по возможнос
 machine-readable mutation surface:
 
 - `PLAN/REVIEW` не получают product-file activity signal;
-- `IMPLEMENT/FIX` при наличии `plan.execution_groups` используют union их
-  validated `mutationPaths`;
-- STEP без execution groups сохраняет conservative whole-repository fallback,
-  потому что prose Mutation policy пока не является строгим path contract.
+- `IMPLEMENT/FIX` используют top-level `mutation_paths`; для legacy STEP без него
+  при наличии `plan.execution_groups` используют union их validated `mutationPaths`;
+- legacy STEP без обоих machine contracts сохраняет conservative whole-repository
+  fallback; prose Mutation policy не парсится как path contract.
 
 Это разделение намеренное:
 

@@ -208,6 +208,8 @@ depends_on: []
 requirements: []
 adrs: []
 architecture_refs: []
+mutation_paths:
+  - src
 risk_flags:
   - none
 plan:
@@ -409,6 +411,7 @@ def test_two_clone_real_dispatch() -> None:
         # Обязательная новая semantic PLAN: канонический writer создаёт новый
         # draft + независимый immutable planning review, после чего stamp Ready.
         draft = write_plan_draft(laptop, "STEP-017", {
+            "mutationPaths": ["src"],
             "implementationPlan": [{
                 "title": "Inspect existing implementation",
                 "actions": ["Inspect the published implementation against acceptance."],
