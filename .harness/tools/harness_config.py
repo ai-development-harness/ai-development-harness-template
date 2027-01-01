@@ -386,6 +386,13 @@ def verification_command_timeout_seconds(root: Path) -> int:
     return value
 
 
+def review_rigor(root: Path) -> str:
+    value = get(load_manifest(root), "review.rigor", "standard")
+    if value not in ("light", "standard", "strict"):
+        raise ConfigError("manifest review.rigor must be light|standard|strict")
+    return value
+
+
 def review_policy(root: Path, kind: str) -> str:
     if kind not in {"security", "tests"}:
         raise ConfigError(f"unknown review policy: {kind}")

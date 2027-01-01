@@ -181,12 +181,8 @@ def _fresh_command(
         # or architecture references change. Re-plan ONLY after this STEP has
         # passed the dependency gate and is being considered for execution.
         # Never downgrade actual malformed/unsafe plan state into executable.
-        recalculable = {
-            "plan-context-basis-is-stale",
-            "plan-content-hash-is-stale",
-            "matching-planning-review-pass-is-missing",
-        }
-        stale = {"plan-context-basis-is-stale", "plan-content-hash-is-stale"}
+        stale = {"plan-context-basis-is-stale", "plan-content-hash-is-stale", "light-plan-requires-review"}
+        recalculable = stale | {"matching-planning-review-pass-is-missing"}
         if (
             any(reason in stale for reason in failures)
             and set(failures).issubset(recalculable)

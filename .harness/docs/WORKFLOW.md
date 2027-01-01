@@ -17,7 +17,7 @@ CODE / TESTS / CONFIG
 
 Новая сессия должна восстановить контекст из репозитория. Поэтому каждая стадия сохраняет durable handoff:
 
-- PLAN → optional validated Codebase Grounding payload для сложной существующей подсистемы → draft `Implementation plan` + immutable semantic planning-review + Ready fingerprints;
+- PLAN → optional validated Codebase Grounding payload для сложной существующей подсистемы → draft `Implementation plan` + по умолчанию immutable semantic planning-review + Ready fingerprints;
 - REVIEW → immutable schema-valid exact-revision review report;
 - audit/reconcile → audit report;
 - completion → Evidence + status projections.
@@ -36,7 +36,7 @@ REQ/ADR/STEP задают intent и durable decisions, но complex change ин�
 
 ## Почему PLAN сохраняется в task
 
-PLAN нужен не только текущему чату. Он является handoff от reasoning-heavy planner к implementer, но Ready появляется только после независимого semantic planning-review. `context_basis` fingerprint-ит relevant contract/upstream context, а `content_hash` — сам Implementation plan.
+PLAN нужен не только текущему чату. Он является handoff от reasoning-heavy planner к implementer, по умолчанию Ready появляется после независимого semantic planning-review. Для локального light bugfix при `requiredGates.planningReview=false` Core сам переводит `plan-draft` в Ready с обоими fingerprints, `plan.rigor: light` и `reviewed_report: null`; portable recheck по-прежнему требует независимый PASS. `context_basis` fingerprint-ит relevant contract/upstream context, а `content_hash` — сам Implementation plan.
 
 ## Почему REVIEW отдельным файлом
 

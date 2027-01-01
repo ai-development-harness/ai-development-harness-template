@@ -21,6 +21,7 @@ from context_contracts import build_context_contract
 from execution_groups import implementation_plan_step_count, normalize_execution_groups, normalize_step_mutation_paths
 from document_contract import parse_document
 from planning_contract import (
+    required_gates,
     adr_ids,
     architecture_refs,
     canonical_adr_path,
@@ -84,6 +85,7 @@ def build_step_context(
     step_id: str,
     phase: str,
     *,
+    portable_recheck: bool = False,
     implementation_baseline: dict[str, Any] | None | object = _UNSPECIFIED_BASELINE,
 ) -> dict[str, Any]:
     """Собрать exact context manifest без semantic summarization."""
@@ -240,6 +242,10 @@ def build_step_context(
             "specializedReviewGate": review_gate,
             "repositoryRevision": repository_revision(root),
         }
+
+    result["deterministic"]["requiredGates"] = required_gates(
+        root, task, recheck=portable_recheck, specialized=review_gate["required"] if phase == "review" else None,
+    )
 
     # Validated, optional semantic hints eliminate repeat onboarding without
     # granting model-written notes any authority over actual project sources.

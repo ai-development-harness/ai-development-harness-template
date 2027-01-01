@@ -502,7 +502,7 @@ Resolver пропускает повтор дорогой стадии толь�
 
 ### STEP PLAN
 
-PLAN считается доказанно завершённым только когда одновременно истинно:
+По умолчанию PLAN считается доказанно завершённым только когда одновременно истинно:
 
 ```text
 plan.status = ready
@@ -513,6 +513,8 @@ planning-review.verdict = pass
 planning-review.context_basis = current context_basis
 planning-review.plan_content_hash = current content_hash
 ```
+
+Для локального light bugfix при `requiredGates.planningReview=false` Core сам ставит Ready из `plan-draft`: обязательны оба актуальных fingerprints, `plan.rigor: light` и `reviewed_report: null`. Portable recheck сохраняет требование независимого PASS и не использует это исключение.
 
 `context_basis` schema v4 включает semantic STEP/dependency contracts, semantic linked REQ/ADR, explicit architecture refs и relevant OQ. Dependency completion state, reverse traceability и scheduling metadata не входят в fingerprint; completion proof проверяется отдельным runtime precondition непосредственно перед IMPLEMENT.
 

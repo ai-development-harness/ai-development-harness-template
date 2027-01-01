@@ -193,6 +193,7 @@ def test_reason_code_mapping() -> None:
         "CHAIN_COMPLETE", "CHAIN_CONDITION_NOT_MET", "CHAIN_NEXT_SEGMENT",
         "CORRUPTED", "INCOMPATIBLE", "UNAVAILABLE",
         "EXECUTION_COMPLETE", "EXPLICIT_REQUEST", "EXPLICIT_REQUEST_REQUIRED",
+        "INDEPENDENT_RECHECK", "PLAN_SCOPE_CHANGED",
         "HANDOFF_PROVEN_NOT_EXECUTION", "HANDOFF_WRITTEN_NOT_PUBLISHED",
         "MANUAL_CONTINUATION_EXTERNAL_STATE", "MANUAL_CONTINUATION_UNCHANGED",
         "MULTIPLE_RECOVERY_CANDIDATES", "NO_IN_PROGRESS_STEP", "ORCHESTRATION_CONTINUE",
@@ -1379,11 +1380,9 @@ def test_host_retry(root: Path) -> None:
     }), "REVIEW_MODE_CONFLICT")
 
 
-def test_host_review(root: Path) -> None:
-    execution_id, handoff = start_review_handoff(root, "host", reviewMode="unattended")
-    context = handoff["handoff"]["context"]["deterministic"]
+def passing_review(context: dict) -> dict:
     covered = {"status": "covered", "evidence": ["Проверены изменения и Verification."]}
-    payload = {
+    return {
         "verdict": "pass", "findings": [], "verificationObservations": "PASS",
         "rationale": "Замечаний нет.",
         "specializedReviews": {
@@ -1398,6 +1397,206 @@ def test_host_review(root: Path) -> None:
             )},
         },
     }
+
+
+def light_fixture(root: Path) -> Path:
+    manifest = root / ".harness/manifest.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "review:\n", "review:\n  rigor: light\n", 1), encoding="utf-8")
+    path = root / "planning/tasks/STEP-001.md"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "type: implementation", "type: bugfix").replace(
+        "  - src\n", "  - src/runtime.py\n"), encoding="utf-8")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "Локальное исправление")
+    return path
+
+
+def test_risk_gates(root: Path) -> None:
+    from planning_contract import RISK_FLAGS, read_task, required_gates
+    path = light_fixture(root)
+    task = read_task(root, "STEP-001")
+    meta = task["frontmatter"]
+    assert required_gates(root, task)["level"] == "light"
+    for flag in RISK_FLAGS - {"none"}:
+        meta["risk_flags"] = [flag]
+        gates = required_gates(root, task)
+        assert gates["planningReview"] and gates["level"] != "light", flag
+    meta["risk_flags"] = ["none"]
+    for file in ("src", "src/auth.py", "src/api/schema.ts", "src/permissions.ts",
+                 "src/migrations/x.py", ".github/workflows/test.yml", "package.json",
+                 "src/dependencies.py", "src/public/index.ts", ".harness/tools/x.py"):
+        meta["mutation_paths"] = [file]
+        assert required_gates(root, task)["planningReview"], file
+    meta["mutation_paths"] = ["src/runtime.py"]
+    assert required_gates(root, task, changed=["src/auth.py"])["level"] == "strict"
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "type: bugfix", "type: bugfix\nrigor: strict"), encoding="utf-8")
+    git(root, "commit", "-qam", "Строгий режим")
+    run = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert "handoff" in run, run
+    assert run["handoff"]["context"]["deterministic"]["requiredGates"]["level"] == "strict"
+    result = submit_local_plan(root, run["executionId"])
+    assert result["handoff"]["command"] == "STEP PLAN STEP-001", result
+    assert result["writer"]["planStatus"] == "draft"
+
+
+def submit_local_plan(root: Path, execution_id: str) -> dict:
+    return proposal(root, execution_id, "local-plan", "plan_draft", local_payload())
+
+
+def local_payload() -> dict:
+    return {
+        "implementationPlan": [{"title": "Исправить модуль", "actions": ["Исправить условие."],
+                                "files": ["src/runtime.py"]}],
+        "mutationPaths": ["src/runtime.py"],
+        "verification": [{"kind": "command", "value": "python3 -V"}],
+    }
+
+
+def test_light_replay(root: Path) -> None:
+    path = light_fixture(root)
+    execution_id = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})["executionId"]
+    save = control_api._save_receipt
+
+    def interrupt(directory, receipt):
+        if receipt["state"] == "writer_committed":
+            raise KeyboardInterrupt
+        save(directory, receipt)
+
+    with patch("control_api._save_receipt", interrupt):
+        try:
+            submit_local_plan(root, execution_id)
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError("Ожидался сбой после Ready")
+    stamped = path.read_bytes()
+    retry = submit_local_plan(root, execution_id)
+    assert retry["writer"]["plan"]["planRevision"] == 1, retry
+    assert path.read_bytes() == stamped
+
+
+def test_light_portable(root: Path) -> None:
+    from portable_handoff import write_handoff
+    from semantic_artifacts import write_plan_draft, write_planning_review
+    light_fixture(root)
+    run = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert submit_local_plan(root, run["executionId"])["writer"]["planStatus"] == "ready"
+    git(root, "commit", "-qam", "План")
+    exported = write_handoff(root, "STEP-001")
+    git(root, "add", exported["path"])
+    git(root, "commit", "-qm", "Передача плана")
+    with tempfile.TemporaryDirectory() as tmp:
+        clone = Path(tmp).resolve()
+        git(root, "clone", "-q", str(root), str(clone))
+        local = command_dispatch.resume_dispatch(clone)
+        assert local["status"] == "SEMANTIC", local
+        assert local["context"]["deterministic"]["requiredGates"]["planningReview"]
+        draft = write_plan_draft(clone, "STEP-001", local_payload())
+        assert draft["planStatus"] == "draft", draft
+        reviewed = write_planning_review(clone, "STEP-001", {
+            "verdict": "pass", "findings": [], "rationale": "План проверен независимо.",
+        })
+        assert reviewed["executionId"] == local["executionId"]
+        done = command_dispatch.complete_dispatch(
+            clone, local["rootCommand"], local["command"], "SUCCESS", execution_id=local["executionId"],
+        )
+        assert done["status"] == "DONE", done
+
+
+def test_light_invalid(root: Path) -> None:
+    path = light_fixture(root)
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "### Conditional", "### Missing"), encoding="utf-8")
+    git(root, "commit", "-qam", "Неполная политика изменений")
+    run = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    result = submit_local_plan(root, run["executionId"])
+    assert_error(result, "PLAN_INVALID")
+    assert "status: ready" not in path.read_text(encoding="utf-8")
+
+
+def test_light_scope_retry(root: Path) -> None:
+    path = light_fixture(root)
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "  - src/runtime.py", "  - src/auth.py"), encoding="utf-8")
+    git(root, "commit", "-qam", "Чувствительный путь")
+    run = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    result = submit_local_plan(root, run["executionId"])
+    assert_error(result, "MUTATION_PATHS_INVALID")
+    assert "src/auth.py" in path.read_text(encoding="utf-8")
+
+
+def test_light_policy_change(root: Path) -> None:
+    from step_next import resolve_step_action
+    light_fixture(root)
+    run = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    submit_local_plan(root, run["executionId"])
+    manifest = root / ".harness/manifest.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "rigor: light", "rigor: strict"), encoding="utf-8")
+    action = resolve_step_action(root, "STEP-001")
+    assert action.get("command") == "STEP PLAN STEP-001", action
+
+
+def test_light_run(root: Path) -> None:
+    from planning_contract import implementation_prerequisite_failures, validate_planning_contracts
+    path = light_fixture(root)
+    run = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    execution_id = run["executionId"]
+    plan = submit_local_plan(root, execution_id)
+    assert plan["handoff"]["command"] == "STEP IMPLEMENT STEP-001", plan
+    assert submit_local_plan(root, execution_id)["receipt"]["reused"]
+    assert not list(root.glob("planning/plan-reviews/STEP-001/*.md"))
+    assert not implementation_prerequisite_failures(root, "STEP-001")
+    original = path.read_text(encoding="utf-8")
+    path.write_text(original.replace("  - none", "  - concurrency", 1), encoding="utf-8")
+    assert "plan-context-basis-is-stale" in implementation_prerequisite_failures(root, "STEP-001")
+    path.write_text(original, encoding="utf-8")
+    (root / "src").mkdir(exist_ok=True)
+    (root / "src/runtime.py").write_text("VALUE = 1\n", encoding="utf-8")
+    result = proposal(root, execution_id, "local-impl", "execution_result", {"result": "SUCCESS"})
+    assert result["handoff"]["command"] == "STEP REVIEW STEP-001", result
+    context = result["handoff"]["context"]["deterministic"]
+    gates = context["requiredGates"]
+    assert gates["codeReview"] and gates["fullVerification"] and not gates["planningReview"]
+    assert "tests" in gates["specializedReview"]
+    from completion_gate import evaluate_completion
+    manifest = root / ".harness/manifest.yaml"
+    policy = manifest.read_text(encoding="utf-8")
+    manifest.write_text(policy.replace("rigor: light", "rigor: strict"), encoding="utf-8")
+    denied = evaluate_completion(root, "STEP-001", passing_review(context)["completion"])
+    assert denied["completionResult"] == "BLOCKED", denied
+    assert any(item["message"] == "light-plan-requires-review" for item in denied["findings"])
+    manifest.write_text(policy, encoding="utf-8")
+    passed = proposal(root, execution_id, "local-review", "step_review", passing_review(context))
+    assert passed["outcome"] == "DONE", passed
+    manifest.write_text(policy.replace("rigor: light", "rigor: strict"), encoding="utf-8")
+    errors = validate_planning_contracts(root)
+    assert not errors, errors
+
+
+def test_light_prefix(root: Path) -> None:
+    # Новый каталог с именем разрешённого файла не расширяет light scope.
+    test_light_escalation(root, "src/runtime.py/auth.py")
+
+
+def test_light_escalation(root: Path, changed: str = "src/auth.py") -> None:
+    light_fixture(root)
+    run = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    execution_id = run["executionId"]
+    submit_local_plan(root, execution_id)
+    (root / changed).parent.mkdir(parents=True, exist_ok=True)
+    (root / changed).write_text("VALUE = 1\n", encoding="utf-8")
+    result = proposal(root, execution_id, "local-extra", "execution_result", {"result": "SUCCESS"})
+    assert_error(result, "OUT_OF_SCOPE_MUTATION")
+    assert result["error"]["details"]["requiredGates"]["level"] == "strict", result
+
+
+def test_host_review(root: Path) -> None:
+    execution_id, handoff = start_review_handoff(root, "host", reviewMode="unattended")
+    context = handoff["handoff"]["context"]["deterministic"]
+    payload = passing_review(context)
 
     def submit(name="host-review", body=payload):
         return proposal(root, execution_id, name, "step_review", body)
@@ -1884,6 +2083,15 @@ def main() -> int:
         step_fixture(root)
         test_host_review(root)
     for scenario in (
+        test_light_replay,
+        test_light_portable,
+        test_light_invalid,
+        test_light_scope_retry,
+        test_light_policy_change,
+        test_risk_gates,
+        test_light_run,
+        test_light_prefix,
+        test_light_escalation,
         test_foreign_block_after_completion,
         test_foreign_block_intermediate_completion,
         test_active_receipts_are_not_evicted,

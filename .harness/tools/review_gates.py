@@ -19,7 +19,6 @@ from typing import Any
 
 from document_contract import stable_hash
 from harness_config import review_directory, review_policy
-from planning_contract import read_task
 
 
 SECURITY_FLAGS = {
@@ -332,23 +331,8 @@ def _git_changed_paths(
 # 4. добавить requirements из risk flags/type/path heuristics;
 # 5. fingerprint-нуть входы в stable basis.
 # ---------------------------------------------------------------------------
-def required_reviewers(
-    root: Path,
-    step_id: str,
-    *,
-    implementation_baseline: str | None | object = _AUTO_BASELINE,
-) -> dict[str, Any]:
-    task = read_task(root, step_id)
-    meta = task["frontmatter"]
-    flags = set(meta.get("risk_flags", [])) if isinstance(meta.get("risk_flags"), list) else set()
-    step_type = meta.get("type")
-    surface = _review_surface(
-        root,
-        implementation_baseline=implementation_baseline,
-    )
-    paths = list(surface["changedPaths"])
-    surface_mode = str(surface["surfaceMode"])
-
+def specialized_reviewers(root: Path, step_type: str, flags: set[str], paths: list[str],
+                          fallback: str | None = None) -> tuple[set[str], dict[str, list[str]]]:
     required: set[str] = set()
     reasons: dict[str, list[str]] = {"security": [], "tests": []}
     security_policy = review_policy(root, "security")
@@ -357,14 +341,10 @@ def required_reviewers(
     # Fallback означает, что полный STEP surface не доказан. Не важно, clean
     # сейчас worktree или dirty: без валидного baseline committed часть могла
     # потеряться, поэтому policy остаётся fail-closed.
-    if surface_mode == "clean-tree-fallback":
+    if fallback:
         required.update({"security", "tests"})
-        fallback_reason = str(
-            surface.get("baselineReason")
-            or "exact implementation baseline is unavailable"
-        )
-        reasons["security"].append(fallback_reason)
-        reasons["tests"].append(fallback_reason)
+        reasons["security"].append(fallback)
+        reasons["tests"].append(fallback)
 
     if security_policy == "always":
         required.add("security")
@@ -390,13 +370,37 @@ def required_reviewers(
             required.add("tests")
             reasons["tests"].append("code/test surface changed")
 
+    return required, reasons
+
+
+def required_reviewers(
+    root: Path,
+    step_id: str,
+    *,
+    implementation_baseline: str | None | object = _AUTO_BASELINE,
+) -> dict[str, Any]:
+    from planning_contract import read_task
+    task = read_task(root, step_id)
+    meta = task["frontmatter"]
+    flags = set(meta.get("risk_flags", [])) if isinstance(meta.get("risk_flags"), list) else set()
+    step_type = meta.get("type")
+    surface = _review_surface(
+        root,
+        implementation_baseline=implementation_baseline,
+    )
+    paths = list(surface["changedPaths"])
+    surface_mode = str(surface["surfaceMode"])
+
+    fallback = (surface["baselineReason"] or "exact implementation baseline is unavailable"
+                if surface_mode == "clean-tree-fallback" else None)
+    required, reasons = specialized_reviewers(root, step_type, flags, paths, fallback)
     basis_payload = {
         "schema": 2,
         "stepId": step_id,
         "stepType": step_type,
         "riskFlags": sorted(flags),
-        "securityPolicy": security_policy,
-        "testsPolicy": tests_policy,
+        "securityPolicy": review_policy(root, "security"),
+        "testsPolicy": review_policy(root, "tests"),
         "changedPaths": paths,
         "changedPathsHash": surface["changedPathsHash"],
         "surfaceMode": surface_mode,

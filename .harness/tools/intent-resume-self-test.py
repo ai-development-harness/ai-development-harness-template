@@ -41,6 +41,9 @@ def manifest() -> str:
   openQuestions: docs/open-questions
   openQuestionsIndex: docs/OPEN_QUESTIONS.md
   principles: docs/principles
+review:
+  security: auto
+  tests: auto
 protocol:
   taskDirectory: planning/tasks
   reviewDirectory: planning/reviews

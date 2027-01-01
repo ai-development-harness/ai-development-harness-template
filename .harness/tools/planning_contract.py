@@ -10,7 +10,7 @@ static gate не позволяет вызвать этот review на заве
 
 Ключевые safety invariants:
 - completion не выводится только из mutable status;
-- Ready требует fresh context_basis + content_hash + matching PASS review;
+- Ready требует fresh context_basis + content_hash + PASS review, если он обязателен;
 - dependency contract и open OQ входят в PLAN; completion proof проверяется непосредственно перед IMPLEMENT;
 - stale/invalid refs не заменяются предположениями;
 - legacy active docs допускаются только явным migration compatibility flow.
@@ -41,8 +41,10 @@ from harness_config import (
     project_overview_path,
     requirements_directory,
     review_directory,
+    review_rigor,
     task_directory,
 )
+from review_gates import SECURITY_PATH_RE, specialized_reviewers
 from principles import active_blocking_principles
 from document_contract import (
     ADR_ID_RE,
@@ -252,6 +254,66 @@ def mutation_scope_issues(
     return issues
 
 
+# Light разрешает только точные пути локального кода и тестов. Каталог
+# открывал бы доступ к ещё неизвестным миграциям, контрактам и настройкам.
+_LOCAL_FILE = re.compile(r"(?:src|tests)/(?:[\w-]+/)*[\w.-]+\.(?:py|[jt]sx?|go|rs|java|kt|cs|rb|php)")
+_POLICY_PATH = re.compile(
+    r"api|public|contract|schema|proto|policy|config|dependenc|package|setup|"
+    r"build|lockfile|infra|access|credential|roles?|password|admin|routes?|"
+    r"database|storage|concurren|thread|release|deploy|trust|architect|migration",
+    re.IGNORECASE,
+)
+
+
+def required_gates(root: Path, task: dict[str, Any], *, changed: list[str] | None = None,
+                   recheck: bool = False, specialized: list[str] | None = None) -> dict[str, Any]:
+    """Решение Core. STEP может только повысить заданную проектом строгость."""
+    meta = task["frontmatter"]
+    policy = review_rigor(root)
+    requested = meta.get("rigor", "light")
+    if requested not in ("light", "standard", "strict"):
+        raise ConfigError("STEP rigor must be light|standard|strict")
+    flags = set(_list(meta, "risk_flags"))
+    paths = _list(meta, "mutation_paths")
+    facts = changed or []
+    architecture = bool("architecture" in flags or meta.get("architecture_outputs")
+                        or meta.get("adr_outputs") or meta.get("type") == "adr")
+    if policy == "strict" or requested == "strict":
+        level, reason = "strict", "STRICT_REQUESTED"
+    elif architecture or flags - {"none"}:
+        level, reason = "strict", "RISK_FLAGS_OR_ARCHITECTURE"
+    elif set(facts) - set(paths) or trust_boundary_violations(paths + facts):
+        level, reason = "strict", "SCOPE_OR_TRUST_BOUNDARY"
+    elif recheck:
+        level, reason = "standard", "INDEPENDENT_RECHECK"
+    elif policy != "light" or requested == "standard":
+        level, reason = "standard", "STANDARD_REQUIRED"
+    elif (meta.get("type") != "bugfix" or meta.get("risk_flags") != ["none"]
+          or meta.get("depends_on") != [] or not 1 <= len(paths) <= 4
+          or mutation_scope_issues(root, task, required=True)):
+        level, reason = "standard", "LIGHT_CONTRACT_INELIGIBLE"
+    elif any(not _LOCAL_FILE.fullmatch(path) or SECURITY_PATH_RE.search(path)
+             or _POLICY_PATH.search(path) or (root / path).is_dir()
+             or (root / path).resolve() != root.resolve() / path for path in paths):
+        level, reason = "strict", "SENSITIVE_OR_UNBOUNDED_PATH"
+    else:
+        level, reason = "light", "LOCAL_BUGFIX"
+    if specialized is None:
+        specialized = sorted(specialized_reviewers(root, meta.get("type"), flags, paths + facts)[0])
+    return {
+        "level": level, "reasonCode": reason, "planningReview": level != "light",
+        "codeReview": meta.get("type") in PRODUCT_MUTATION_STEP_TYPES,
+        "specializedReview": specialized, "architectReview": architecture,
+        "fullVerification": True,
+    }
+
+
+def light_stamp(root: Path, task: dict[str, Any], *, historical: bool = False) -> bool:
+    plan = task["frontmatter"].get("plan") or {}
+    return (isinstance(plan, dict) and plan.get("rigor") == "light" and plan.get("reviewed_report") is None
+            and (historical or not required_gates(root, task)["planningReview"]))
+
+
 def step_mutation_paths(root: Path, step_id: str) -> list[str] | None:
     task = read_task(root, step_id)
     if "mutation_paths" not in task["frontmatter"]:
@@ -434,6 +496,8 @@ def task_contract_snapshot(root: Path, step_id: str) -> dict[str, Any]:
             "requirements", "adrs", "architecture_refs", "risk_flags",
         )
     }
+    if "rigor" in meta:
+        machine["rigor"] = meta["rigor"]
     if "mutation_paths" in meta:
         machine["mutation_paths"] = normalize_step_mutation_paths(meta.get("mutation_paths"))
     # Добавление ссылки на заранее объявленный ADR output не меняет вход
@@ -1033,14 +1097,14 @@ def implementation_prerequisite_failures(root: Path, step_id: str) -> list[str]:
         if stored_content != current_content:
             failures.append("plan-content-hash-is-stale")
         if _valid_sha256(stored_basis) and _valid_sha256(stored_content):
-            matched = _latest_planning_review_for(
-                root, step_id, stored_basis, stored_content
-            )
-            if matched is None:
-                failures.append("matching-planning-review-pass-is-missing")
+            if plan.get("rigor") == "light":
+                if not light_stamp(root, task):
+                    failures.append("light-plan-requires-review")
             else:
-                report = _repo_relative(root, matched["path"])
-                if plan.get("reviewed_report") != report:
+                matched = _latest_planning_review_for(root, step_id, stored_basis, stored_content)
+                if matched is None:
+                    failures.append("matching-planning-review-pass-is-missing")
+                elif plan.get("reviewed_report") != _repo_relative(root, matched["path"]):
                     failures.append("reviewed-report-does-not-match-pass")
         else:
             failures.append("plan-fingerprints-are-invalid")
@@ -1275,6 +1339,14 @@ def _validate_semantic_review_reports(root: Path, errors: list[str]) -> None:
 # Проверяет schema/sections/refs/risk/mutation policy и отдельно усиливает
 # требования для plan.status=ready.
 # ---------------------------------------------------------------------------
+def validate_ready_task(root: Path, step_id: str, task: dict[str, Any]) -> None:
+    """Проверить будущий Ready до атомарной замены сохранённого draft."""
+    errors: list[str] = []
+    _validate_task(root, step_id, task, errors, None)
+    if errors:
+        raise ValueError("; ".join(errors))
+
+
 def _validate_task(root: Path, step_id: str, task: dict[str, Any], errors: list[str], warnings: list[str] | None) -> None:
     prefix = f"planning: {step_id}"
     for issue in require_schema(task):
@@ -1312,6 +1384,8 @@ def _validate_task(root: Path, step_id: str, task: dict[str, Any], errors: list[
             resolve_outputs(task)
         except ValueError as exc:
             errors.append(f"{prefix}: {exc}")
+    if meta.get("rigor", "standard") not in ("light", "standard", "strict"):
+        errors.append(f"{prefix}: invalid rigor")
     risks, issues = string_list(meta.get("risk_flags"), "risk_flags")
     errors.extend(f"{prefix}: {issue}" for issue in issues)
     if not risks:
@@ -1454,7 +1528,8 @@ def _validate_task(root: Path, step_id: str, task: dict[str, Any], errors: list[
                 warnings.append(message)
         if expected_content is not None and stored_content != expected_content:
             errors.append(f"{prefix}: ready plan content_hash is stale")
-        if not isinstance(plan.get("reviewed_report"), str) or not plan.get("reviewed_report"):
+        optional = light_stamp(root, task, historical=meta.get("status") == "completed")
+        if not optional and not plan.get("reviewed_report"):
             errors.append(f"{prefix}: ready plan missing reviewed_report")
         if not _validate_iso_timestamp(plan.get("planned_at")):
             errors.append(f"{prefix}: ready plan planned_at must be ISO-8601")
@@ -1464,7 +1539,7 @@ def _validate_task(root: Path, step_id: str, task: dict[str, Any], errors: list[
             errors.append(f"{prefix}: ready plan context_basis must be sha256")
         if proof_content is None:
             errors.append(f"{prefix}: ready plan content_hash must be sha256")
-        if proof_basis is not None and proof_content is not None:
+        if not optional and proof_basis is not None and proof_content is not None:
             try:
                 matched = _latest_planning_review_for(
                     root,

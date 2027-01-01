@@ -11,6 +11,7 @@ description: Convert a short user request into a versioned, traceable, dependenc
 - Создай STEP schema v1 в configured `protocol.taskDirectory` по **проектному `TEMPLATE.md`** в этом каталоге; именно template + `planning_contract` являются структурным контрактом, не копируй структуру STEP из памяти.
 - Machine frontmatter:
   - `status: planned`;
+  - при явном запросе strict или High-Rigor зафиксируй `rigor: strict` в STEP. Для локального bugfix перечисли точные файлы в `mutation_paths`. Уровень определяет Core.
   - protocol-English `type` / `priority`;
   - `phase`;
   - strict lists `depends_on`, `requirements`, `adrs`, `architecture_refs`, `risk_flags`;

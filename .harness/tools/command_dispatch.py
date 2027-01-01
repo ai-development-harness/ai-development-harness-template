@@ -62,6 +62,7 @@ from harness_ux import (
 )
 from local_cleanup import cleanup, temporary_directory
 from planning_contract import (
+    required_gates,
     implementation_task_fingerprint,
     mutation_path_realpath_violations,
     step_completion_proof,
@@ -272,6 +273,7 @@ def _mutation_scope_before_completion(
         except (OSError, UnicodeError, ValueError):
             continue
 
+    light = task["frontmatter"].get("plan", {}).get("rigor") == "light"
     violations: set[str] = set(trust_boundary_violations(changed))
     violations.update(mutation_path_realpath_violations(root, paths))
     for path in changed:
@@ -280,7 +282,9 @@ def _mutation_scope_before_completion(
         if path in canonical_reports or path in canonical_projections:
             continue
         try:
-            (root / path).resolve().relative_to(root.resolve())
+            resolved = (root / path).resolve().relative_to(root.resolve())
+            if light and (path not in paths or resolved.as_posix() != path):
+                violations.add(path)
         except (OSError, ValueError):
             violations.add(path)
             continue
@@ -295,6 +299,7 @@ def _mutation_scope_before_completion(
             "rootCommand": root_command, "command": command, "executionId": execution_id,
             "reasonCode": "OUT_OF_SCOPE_MUTATION",
             "details": {
+                "requiredGates": required_gates(root, task, changed=ordered),
                 "violatingPaths": ordered[:32],
                 "truncatedViolatingPaths": max(0, len(ordered) - 32),
             },
@@ -508,6 +513,7 @@ def _semantic_handoff(
             root,
             target,
             str(context_phase),
+            portable_recheck="portablePlanProofBefore" in execution["current"]["context"],
             implementation_baseline=(
                 baseline if isinstance(baseline, dict) else None
             ),

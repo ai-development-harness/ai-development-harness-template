@@ -331,10 +331,20 @@ Production code mutation запрещена.
 8. `planning-state.py plan-context STEP-NNN` возвращает два независимых fingerprints:
    - `contextBasis` schema v4 — semantic STEP/dependency contracts + semantic linked REQ/ADR + referenced architecture sections + relevant OQ; priority/phase, reverse traceability и dependency completion state исключены;
    - `planContentHash` — нормализованный текст самого Implementation plan.
-9. **Каждый** PLAN обязан пройти independent semantic planning-review. Он также проверяет material current-state documentation delta в owning Scope/outputs/plan/Verification; отсутствие нужного output блокирует PASS, но prose не подлежит универсальному regex-анализу. Reviewer также применяет Evidence Gate: speculative work в draft является defect плана, а новая неподтверждённая hypothesis reviewer-а сама по себе не может BLOCK-ировать PLAN. Immutable schema-v1 report в configured `protocol.planningReviewDirectory` хранит verdict + оба fingerprints.
+9. При `requiredGates.planningReview=true` требуется independent semantic planning-review. Он также проверяет material current-state documentation delta в owning Scope/outputs/plan/Verification; отсутствие нужного output блокирует PASS, но prose не подлежит универсальному regex-анализу. Reviewer также применяет Evidence Gate: speculative work в draft является defect плана, а новая неподтверждённая hypothesis reviewer-а сама по себе не может BLOCK-ировать PLAN. Immutable schema-v1 report в configured `protocol.planningReviewDirectory` хранит verdict + оба fingerprints.
 10. Только matching PASS разрешает `execution-state.py stamp-plan STEP-NNN`. Stamp atomically пишет `plan.status=ready`, revision, context/content hashes, reviewed report и timestamp.
 11. Изменение plan body делает stale content hash; изменение relevant upstream input делает stale context basis.
-12. Resolver признаёт interrupted PLAN завершённым только при полном совпадении Ready metadata и matching PASS report.
+12. Resolver проверяет актуальность Ready и наличие PASS, если политика требует review.
+
+### Уровень проверок STEP
+
+Core возвращает `context.deterministic.requiredGates` для PLAN, IMPLEMENT и REVIEW. Проект задаёт `review.rigor` в manifest. Отсутствие настройки означает `standard`. Верхнеуровневое поле `rigor` в STEP может повысить минимальный уровень. Оба поля принимают только `light`, `standard` или `strict`. Для явного strict или High-Rigor зафиксируй `rigor: strict` до запуска. Смена поля или `risk_flags` меняет context basis. В `standard` и `strict` независимый planning review обязателен.
+
+При `review.rigor: light` Core разрешает упрощённый PLAN только для `bugfix` без зависимостей STEP с единственным флагом `none`. Нужны от одного до четырёх точных путей исходников или тестов под `src/` и `tests/`. Каталоги, ссылки, неизвестные форматы, признаки security, зависимостей, прав доступа, миграций, публичных контрактов и инфраструктуры требуют обычных проверок. Классификация опирается на пути и объявленные риски. Обязательно указывай содержательные риски даже для нейтральных имён файлов.
+
+Writer сверяет `mutationPaths` с исходным STEP, а `implementationPlan[].files` со всем scope. При `LOCAL_BUGFIX` валидирует Ready, сохраняет `plan.rigor: light` и `reviewed_report: null`, возвращает `completionResult: SUCCESS`. Для остальных случаев смотри `level`, `reasonCode` и `planningReview` в результате writer. Portable recheck требует нового независимого PASS. Смена политики не пересматривает завершённые STEP.
+
+`codeReview` обязателен для implementation-like STEP. `specializedReview` на REVIEW берётся из фактической поверхности и политик security/tests. `architectReview` учитывает архитектурные триггеры. `fullVerification` сохраняет проверку evidence и штатные правила повторного использования proof. Выход за scope блокирует IMPLEMENT/FIX с `OUT_OF_SCOPE_MUTATION` и пересчитанными `requiredGates`. Для расширения scope исправь контракт и заново пройди PLAN.
 
 Single PLAN после SUCCESS останавливается; продолжение к IMPLEMENT возможно только explicit chain/STEP RUN.
 
