@@ -8,32 +8,32 @@ schema_version = 1
 # Канонические роли и их adapter-настройки. Набор ролей сверяется с harness-policy.toml -> required_agents.
 # Обязательные поля: description, model_claude, effort_claude, permission_claude,
 # model_codex, effort_codex, sandbox_codex, model_verbosity.
-# Пример: initializer = { description = "Bootstrap", model_claude = "opus", effort_claude = "max", permission_claude = "default", model_codex = "gpt-6-astra", effort_codex = "max", sandbox_codex = "workspace-write", model_verbosity = "low" }.
+# Пример: initializer = { description = "Bootstrap", model_claude = "fable", effort_claude = "high", permission_claude = "default", model_codex = "gpt-6-astra", effort_codex = "high", sandbox_codex = "workspace-write", model_verbosity = "low" }.
 [roles]
 
 # Профиль initializer: bootstrap/re-bootstrap и architecture baseline.
 # Пример: все восемь обязательных полей заданы в inline table ниже.
-initializer = { description = "Bootstrap a new project from PROJECT_BRIEF.local.md into requirements, architecture, ADR and roadmap.", model_claude = "opus", effort_claude = "max", permission_claude = "default", model_codex = "gpt-6-astra", effort_codex = "max", sandbox_codex = "workspace-write", model_verbosity = "low" }
+initializer = { description = "Bootstrap a new project from PROJECT_BRIEF.local.md into requirements, architecture, ADR and roadmap.", model_claude = "fable", effort_claude = "high", permission_claude = "default", model_codex = "gpt-6-astra", effort_codex = "high", sandbox_codex = "workspace-write", model_verbosity = "low" }
 
 # Профиль architect: architecture completeness и долговечные решения.
 # Пример: синтаксис полей повторяет initializer; значения относятся к architect.
-architect = { description = "Analyze durable architectural decisions, trade-offs, boundaries and ADR needs.", model_claude = "opus", effort_claude = "max", permission_claude = "plan", model_codex = "gpt-6-astra", effort_codex = "max", sandbox_codex = "read-only", model_verbosity = "low" }
+architect = { description = "Analyze durable architectural decisions, trade-offs, boundaries and ADR needs.", model_claude = "fable", effort_claude = "high", permission_claude = "plan", model_codex = "gpt-6-astra", effort_codex = "high", sandbox_codex = "read-only", model_verbosity = "low" }
 
 # Профиль planner: contract, architecture analysis и Implementation plan.
 # Пример: синтаксис полей повторяет initializer; значения относятся к planner.
-planner = { description = "Prepare implementation plans for STEP tasks by tracing requirements, ADR, code, dependencies and verification.", model_claude = "opus", effort_claude = "max", permission_claude = "plan", model_codex = "gpt-6-astra", effort_codex = "max", sandbox_codex = "read-only", model_verbosity = "low" }
+planner = { description = "Prepare implementation plans for STEP tasks by tracing requirements, ADR, code, dependencies and verification.", model_claude = "fable", effort_claude = "high", permission_claude = "plan", model_codex = "gpt-6-astra", effort_codex = "high", sandbox_codex = "read-only", model_verbosity = "low" }
 
 # Профиль implementer: основной coding volume внутри утверждённого STEP plan.
 # Пример: синтаксис полей повторяет initializer; значения относятся к implementer.
-implementer = { description = "Implement an approved STEP plan within scope, update tests, and run deterministic verification.", model_claude = "opus", effort_claude = "medium", permission_claude = "default", model_codex = "gpt-6.1-sol", effort_codex = "medium", sandbox_codex = "workspace-write", model_verbosity = "low" }
+implementer = { description = "Implement an approved STEP plan within scope, update tests, and run deterministic verification.", model_claude = "opus", effort_claude = "high", permission_claude = "default", model_codex = "gpt-6.1-sol", effort_codex = "high", sandbox_codex = "workspace-write", model_verbosity = "low" }
 
 # Профиль reviewer: независимый adversarial review готовой реализации.
 # Пример: синтаксис полей повторяет initializer; значения относятся к reviewer.
-reviewer = { description = "Independently review a completed implementation for correctness, regressions, architecture and missing tests.", model_claude = "opus", effort_claude = "max", permission_claude = "plan", model_codex = "gpt-6-astra", effort_codex = "max", sandbox_codex = "read-only", model_verbosity = "low" }
+reviewer = { description = "Independently review a completed implementation for correctness, regressions, architecture and missing tests.", model_claude = "fable", effort_claude = "high", permission_claude = "plan", model_codex = "gpt-6-astra", effort_codex = "high", sandbox_codex = "read-only", model_verbosity = "low" }
 
 # Профиль security_reviewer: условный security review для security-sensitive changes.
 # Пример: синтаксис полей повторяет initializer; значения относятся к security_reviewer.
-security_reviewer = { description = "Perform adversarial security review for security-sensitive changes only.", model_claude = "opus", effort_claude = "max", permission_claude = "plan", model_codex = "gpt-6-astra", effort_codex = "max", sandbox_codex = "read-only", model_verbosity = "low" }
+security_reviewer = { description = "Perform adversarial security review for security-sensitive changes only.", model_claude = "fable", effort_claude = "high", permission_claude = "plan", model_codex = "gpt-6-astra", effort_codex = "high", sandbox_codex = "read-only", model_verbosity = "low" }
 
 # Профиль test_reviewer: условная проверка coverage, edge cases и Verification.
 # Пример: синтаксис полей повторяет initializer; значения относятся к test_reviewer.
@@ -41,20 +41,20 @@ test_reviewer = { description = "Review test coverage, edge cases and verificati
 
 # Профиль docs: синхронизация документации с проверенной реализацией.
 # Пример: синтаксис полей повторяет initializer; значения относятся к docs.
-docs = { description = "Synchronize project documentation and projections with verified implementation evidence.", model_claude = "opus", effort_claude = "medium", permission_claude = "default", model_codex = "gpt-6.1-sol", effort_codex = "medium", sandbox_codex = "workspace-write", model_verbosity = "low" }
+docs = { description = "Synchronize project documentation and projections with verified implementation evidence.", model_claude = "sonnet", effort_claude = "low", permission_claude = "default", model_codex = "gpt-6.1-terra", effort_codex = "low", sandbox_codex = "workspace-write", model_verbosity = "low" }
 
 # Профиль mechanic: локальные механические изменения без architecture decisions.
 # Пример: синтаксис полей повторяет initializer; значения относятся к mechanic.
-mechanic = { description = "Perform simple mechanical repository edits such as renames, boilerplate, formatting-adjacent changes and small docs updates.", model_claude = "opus", effort_claude = "medium", permission_claude = "default", model_codex = "gpt-6.1-sol", effort_codex = "medium", sandbox_codex = "workspace-write", model_verbosity = "low" }
+mechanic = { description = "Perform simple mechanical repository edits such as renames, boilerplate, formatting-adjacent changes and small docs updates.", model_claude = "sonnet", effort_claude = "low", permission_claude = "default", model_codex = "gpt-6.1-terra", effort_codex = "low", sandbox_codex = "workspace-write", model_verbosity = "low" }
 
 # Профиль skill_curator: inspection, provenance и безопасная установка skills.
 # Пример: синтаксис полей повторяет initializer; значения относятся к skill_curator.
-skill_curator = { description = "Search, inspect, safely install, and create repository skills while preserving provenance and routing.", model_claude = "opus", effort_claude = "medium", permission_claude = "default", model_codex = "gpt-6-astra", effort_codex = "medium", sandbox_codex = "workspace-write", model_verbosity = "low" }
+skill_curator = { description = "Search, inspect, safely install, and create repository skills while preserving provenance and routing.", model_claude = "opus", effort_claude = "medium", permission_claude = "default", model_codex = "gpt-6.1-sol", effort_codex = "medium", sandbox_codex = "workspace-write", model_verbosity = "low" }
 
 # Профиль git_operator: diff classification и Git/PR metadata по repository policy.
 # Пример: синтаксис полей повторяет initializer; значения относятся к git_operator.
-git_operator = { description = "Safely prepare commits, branches, pushes and pull requests according to repository Git policy.", model_claude = "opus", effort_claude = "medium", permission_claude = "default", model_codex = "gpt-6.1-sol", effort_codex = "medium", sandbox_codex = "workspace-write", model_verbosity = "low" }
+git_operator = { description = "Safely prepare commits, branches, pushes and pull requests according to repository Git policy.", model_claude = "sonnet", effort_claude = "low", permission_claude = "default", model_codex = "gpt-6.1-terra", effort_codex = "low", sandbox_codex = "workspace-write", model_verbosity = "low" }
 
 # Профиль harness_updater: BASE/OURS/THEIRS reconciliation и ownership conflicts.
 # Пример: синтаксис полей повторяет initializer; значения относятся к harness_updater.
-harness_updater = { description = "Check and safely reconcile the Harness protocol layer with immutable upstream release tags while preserving project-owned state.", model_claude = "opus", effort_claude = "high", permission_claude = "default", model_codex = "gpt-6-astra", effort_codex = "high", sandbox_codex = "workspace-write", model_verbosity = "low" }
+harness_updater = { description = "Check and safely reconcile the Harness protocol layer with immutable upstream release tags while preserving project-owned state.", model_claude = "fable", effort_claude = "high", permission_claude = "default", model_codex = "gpt-6-astra", effort_codex = "high", sandbox_codex = "workspace-write", model_verbosity = "low" }

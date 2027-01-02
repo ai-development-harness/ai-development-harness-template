@@ -1,8 +1,8 @@
 ---
 name: reviewer
 description: "Independently review a completed implementation for correctness, regressions, architecture and missing tests."
-model: opus
-effort: max
+model: fable
+effort: high
 permissionMode: plan
 ---
 

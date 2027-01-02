@@ -58,24 +58,7 @@ Deny rules — дополнительный runtime guard, а не security boun
 
 ## Role profiles
 
-| Роль | Model alias | Effort | Permission mode |
-|---|---|---:|---|
-| initializer | opus | max | default |
-| architect | opus | max | plan |
-| planner | opus | max | plan |
-| implementer | sonnet | medium | default |
-| reviewer | opus | max | plan |
-| security-reviewer | opus | max | plan |
-| test-reviewer | sonnet | low | plan |
-| docs | sonnet | low | default |
-| mechanic | sonnet | low | default |
-| skill-curator | opus | medium | default |
-| git-operator | sonnet | medium | default |
-| harness-updater | opus | high | default |
-
-Используются family aliases (`opus`, `sonnet`), а не жёстко зафиксированные model IDs: Claude Code подставляет актуальную разрешённую модель семейства. При необходимости проект может заменить alias на конкретный model ID.
-
-`effort` каждого subagent переопределяет session effort для этой роли. Quality-first reasoning roles (initializer/architect/planner/reviewer/security-reviewer) используют `max`; implementer и механические роли сохраняют более экономичные профили.
+Модель, effort и режим доступа каждой роли указаны в [таблице Claude Code](AGENT_CONFIGURATION.md#claude-code). Генератор строит её и настройки агентов из `.harness/agent-profiles.toml`. Значение `effort` роли переопределяет уровень текущей сессии.
 
 ### Read-only роли
 

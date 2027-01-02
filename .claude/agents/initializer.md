@@ -1,8 +1,8 @@
 ---
 name: initializer
 description: "Bootstrap a new project from PROJECT_BRIEF.local.md into requirements, architecture, ADR and roadmap."
-model: opus
-effort: max
+model: fable
+effort: high
 permissionMode: default
 ---
 

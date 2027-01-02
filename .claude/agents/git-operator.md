@@ -1,8 +1,8 @@
 ---
 name: git-operator
 description: "Safely prepare commits, branches, pushes and pull requests according to repository Git policy."
-model: opus
-effort: medium
+model: sonnet
+effort: low
 permissionMode: default
 ---
 

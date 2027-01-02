@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / ".harness/tools"
@@ -136,27 +137,25 @@ def test_agent_profiles() -> None:
         check = run_profile_generator(root)
         assert check.returncode == 0, (check.stdout, check.stderr)
 
-    assert_profile_drift(".codex/agents/planner.toml", 'model = "gpt-6-astra"', 'model = "manual-drift"')
-    assert_profile_drift(".codex/agents/planner.toml", 'model_reasoning_effort = "max"', 'model_reasoning_effort = "medium"')
-    assert_profile_drift(".claude/agents/planner.md", "model: opus", "model: manual-drift")
+    planner = tomllib.loads(PROFILE_SOURCE.read_text(encoding="utf-8"))["roles"]["planner"]
+    effort = planner["effort_codex"]
+    other = "medium" if effort != "medium" else "high"
+    assert_profile_drift(".codex/agents/planner.toml", f'model = "{planner["model_codex"]}"', 'model = "manual-drift"')
+    assert_profile_drift(".codex/agents/planner.toml", f'model_reasoning_effort = "{effort}"', f'model_reasoning_effort = "{other}"')
+    assert_profile_drift(".claude/agents/planner.md", f'model: {planner["model_claude"]}', "model: manual-drift")
     assert_profile_drift(".claude/agents/planner.md", "permissionMode: plan", "permissionMode: default")
     assert_profile_drift(".harness/docs/AGENT_CONFIGURATION.md", "| planner |", "| planner drift |")
-    assert_profile_drift(
-        ".harness/agent-profiles.toml",
-        'model_codex = "gpt-6-astra", effort_codex = "max", sandbox_codex = "read-only"',
-        'model_codex = "gpt-6-astra", effort_codex = "impossible", sandbox_codex = "read-only"',
-    )
-    assert_profile_drift(
-        ".harness/agent-profiles.toml",
-        'model_claude = "opus", effort_claude = "medium", permission_claude = "plan"',
-        'model_claude = "opus", effort_claude = "medium", permission_claude = "impossible"',
-    )
-    assert_profile_drift(".harness/agent-profiles.toml", 'sandbox_codex = "read-only"', 'sandbox_codex = "impossible"')
-    assert_profile_drift(
-        ".harness/agent-profiles.toml",
-        'sandbox_codex = "read-only", model_verbosity = "low"',
-        'sandbox_codex = "read-only", model_verbosity = "impossible"',
-    )
+
+    # Меняем поле самой роли, чтобы пример в комментарии не перехватил подстановку.
+    for field in ("effort_codex", "effort_claude", "permission_claude", "sandbox_codex", "model_verbosity"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_profile_fixture(tmp)
+            set_profile_value(root, "planner", field, "impossible")
+            source = root / ".harness/agent-profiles.toml"
+            mutated = source.read_bytes()
+            result = run_profile_generator(root)
+            assert result.returncode == 1 and f"planner.{field} has unknown" in result.stderr, result.stderr
+            assert source.read_bytes() == mutated
     assert_profile_drift(".harness/agent-profiles.toml", "planner = {", "missing_planner = {")
 
     with tempfile.TemporaryDirectory() as tmp:

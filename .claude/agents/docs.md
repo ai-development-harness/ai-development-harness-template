@@ -1,8 +1,8 @@
 ---
 name: docs
 description: "Synchronize project documentation and projections with verified implementation evidence."
-model: opus
-effort: medium
+model: sonnet
+effort: low
 permissionMode: default
 ---
 
