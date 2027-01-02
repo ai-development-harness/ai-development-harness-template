@@ -1967,6 +1967,8 @@ def test_out_of_scope_untracked_is_not_cached(root: Path) -> None:
     (root / "outside.txt").write_text("valuable user data\n", encoding="utf-8")
     blocked = proposal(root, execution_id, "scope-untracked-result", "execution_result", {"result": "SUCCESS"})
     assert_error(blocked, "OUT_OF_SCOPE_MUTATION")
+    assert blocked["error"]["details"]["violatingPaths"] == ["outside.txt"], blocked
+    assert blocked["error"]["details"]["truncatedViolatingPaths"] == 0, blocked
     assert (root / "outside.txt").read_text(encoding="utf-8") == "valuable user data\n"
     (root / "outside.txt").unlink()
     completed = proposal(root, execution_id, "scope-untracked-result", "execution_result", {"result": "SUCCESS"})

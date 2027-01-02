@@ -1556,13 +1556,18 @@ def _submit_proposal(root: Path, value: dict[str, Any]) -> dict[str, Any]:
             receipt.pop("response", None)
             _save_receipt(root, receipt)
             if raw.get("status") == "BLOCKED":
+                raw_details = raw.get("details") if isinstance(raw.get("details"), dict) else {}
+                details = {
+                    key: raw_details[key]
+                    for key in ("requiredGates", "violatingPaths", "truncatedViolatingPaths")
+                    if key in raw_details
+                }
                 return _proposal_error(
                     receipt,
                     str(raw.get("reasonCode") or "EXECUTION_COMPLETE_BLOCKED"),
                     str(raw.get("message") or "completion was rejected without a state commit"),
                     retryable=True,
-                    details={"requiredGates": raw["details"]["requiredGates"]}
-                    if "requiredGates" in (raw.get("details") or {}) else None,
+                    details=details or None,
                 )
             return _proposal_error(
                 receipt,
