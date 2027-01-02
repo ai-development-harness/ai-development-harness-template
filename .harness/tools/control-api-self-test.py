@@ -12,10 +12,12 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from unittest.mock import patch
 
 import command_dispatch
@@ -2044,6 +2046,367 @@ def test_unattended_dirty_snapshot_and_legacy_gate(root: Path) -> None:
     assert started["outcome"] == "SEMANTIC", started
 
 
+def _envelope(root: Path, operation: str, value: dict | None = None) -> dict:
+    return {
+        "schemaVersion": 1,
+        "operation": operation,
+        "projectRoot": str(root),
+        "gitRoot": str(root),
+        "input": value or {},
+    }
+
+
+def _proposal_envelope(root: Path, execution_id: str, proposal_id: str, kind: str, payload: dict) -> dict:
+    return _envelope(root, "SubmitSemanticProposal", {
+        "rootExecutionId": execution_id,
+        "childExecutionId": execution_id,
+        "proposalId": proposal_id,
+        "proposalKind": kind,
+        "payload": payload,
+    })
+
+
+def _git_output(root: Path, *args: str) -> str:
+    result = subprocess.run(["git", *args], cwd=root, text=True, capture_output=True, check=False)
+    assert result.returncode == 0, (args, result.stdout, result.stderr)
+    return result.stdout.strip()
+
+
+def _external_cli(root: Path, envelope: dict) -> tuple[int, dict]:
+    proc = subprocess.run(
+        [sys.executable, str(root / ".harness/tools/control-api.py")],
+        cwd=root, input=json.dumps(envelope), text=True, capture_output=True, timeout=60,
+    )
+    assert proc.stdout, (proc.returncode, proc.stderr)
+    return proc.returncode, json.loads(proc.stdout)
+
+
+def _drive_external_typed_step(
+    root: Path, prefix: str, *, stop_at_review: bool,
+) -> tuple[str, dict, dict | None]:
+    def cli(request_dict: dict) -> dict:
+        code, payload = _external_cli(root, request_dict)
+        assert code == 0 and payload["status"] != "BLOCKED", (request_dict["operation"], code, payload)
+        return payload
+
+    context = cli(_envelope(root, "GetProjectContext"))
+    assert context["status"] == "PASS", context
+    assert context["inputSnapshot"]["records"] == [], context["inputSnapshot"]
+    started = cli(_envelope(root, "StartOrResumeStepRun", {
+        "stepId": "STEP-001", "inputSnapshot": context["inputSnapshot"],
+    }))
+    assert started["outcome"] == "SEMANTIC", started
+    execution_id = started["executionId"]
+    assert started["handoff"]["command"] == "STEP PLAN STEP-001", started
+
+    handoff = cli(_envelope(root, "GetCurrentHandoff", {"executionId": execution_id}))
+    assert handoff["handoff"]["command"] == "STEP PLAN STEP-001", handoff
+    assert handoff["handoff"]["context"]["deterministic"]["requiredGates"]["level"] != "light", handoff
+
+    drafted = cli(_proposal_envelope(root, execution_id, f"{prefix}-plan-draft", "plan_draft", {
+        "implementationPlan": [{
+            "title": "Обновить модуль", "actions": ["Изменить поведение."],
+            "files": ["src/runtime.py"],
+        }],
+        "mutationPaths": ["src"],
+        "verification": [{"kind": "command", "value": "python3 -V"}],
+    }))
+    assert drafted["outcome"] == "SEMANTIC", drafted
+    assert drafted["receipt"]["state"] == "writer_committed", drafted
+    assert drafted["receipt"]["reused"] is False, drafted
+    assert drafted["receipt"]["payloadDigest"], drafted
+
+    reviewed = cli(_proposal_envelope(root, execution_id, f"{prefix}-plan-review", "planning_review", {
+        "verdict": "pass", "findings": [], "rationale": "План покрывает критерии.",
+    }))
+    assert reviewed["outcome"] == "SEMANTIC", reviewed
+    assert reviewed["receipt"]["state"] == "completed", reviewed
+    assert reviewed["receipt"]["reused"] is False, reviewed
+    assert reviewed["handoff"]["command"] == "STEP IMPLEMENT STEP-001", reviewed
+
+    implement_handoff = cli(_envelope(root, "GetCurrentHandoff", {"executionId": execution_id}))
+    assert implement_handoff["handoff"]["command"] == "STEP IMPLEMENT STEP-001", implement_handoff
+    (root / "src").mkdir(exist_ok=True)
+    (root / "src/runtime.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+    implemented = cli(_proposal_envelope(
+        root, execution_id, f"{prefix}-implement", "execution_result", {"result": "SUCCESS"},
+    ))
+    assert implemented["outcome"] == "SEMANTIC", implemented
+    assert implemented["receipt"]["reused"] is False, implemented
+    assert implemented["handoff"]["command"] == "STEP REVIEW STEP-001", implemented
+
+    review_handoff = cli(_envelope(root, "GetCurrentHandoff", {"executionId": execution_id}))
+    assert review_handoff["handoff"]["command"] == "STEP REVIEW STEP-001", review_handoff
+    deterministic = review_handoff["handoff"]["context"]["deterministic"]
+    review_envelope = _proposal_envelope(
+        root, execution_id, f"{prefix}-step-review", "step_review",
+        passing_review(deterministic),
+    )
+    if stop_at_review:
+        return execution_id, review_envelope, None
+
+    completed = cli(review_envelope)
+    assert completed["outcome"] == "DONE", completed
+    assert completed["receipt"]["state"] == "completed", completed
+    assert completed["receipt"]["reused"] is False, completed
+    return execution_id, review_envelope, completed
+
+
+def test_external_typed_json_smoke(root: Path) -> None:
+    from planning_contract import read_task
+
+    def cli(request_dict: dict) -> dict:
+        code, payload = _external_cli(root, request_dict)
+        assert code == 0, (request_dict["operation"], code, payload)
+        return payload
+
+    execution_id, review_envelope, completed = _drive_external_typed_step(
+        root, "ext-smoke", stop_at_review=False,
+    )
+    assert completed is not None and completed["outcome"] == "DONE", completed
+    status = cli(_envelope(root, "GetExecutionStatus", {"executionId": execution_id}))
+    assert status["outcome"] == "DONE", status
+    frontmatter = read_task(root, "STEP-001")["frontmatter"]
+    assert frontmatter["status"] == "completed", frontmatter
+
+    commits_before = _git_output(root, "rev-list", "--count", "HEAD")
+    repeated = cli(review_envelope)
+    assert repeated["outcome"] == "DONE", repeated
+    assert repeated["receipt"]["reused"] is True, repeated
+    assert repeated["receipt"]["state"] == "completed", repeated
+    assert repeated["receipt"]["payloadDigest"] == completed["receipt"]["payloadDigest"], repeated
+    assert len(list((root / "planning/reviews/STEP-001").glob("REVIEW-*.md"))) == 1
+    assert _git_output(root, "rev-list", "--count", "HEAD") == commits_before
+
+
+def _smoke_kill_child(root: Path, envelope_path: Path, marker_path: Path) -> int:
+    envelope = json.loads(envelope_path.read_text(encoding="utf-8"))
+    original_save = control_api._save_receipt
+    triggered = False
+
+    def hold_after_writer(receipt_root, receipt):
+        nonlocal triggered
+        original_save(receipt_root, receipt)
+        if receipt.get("state") == "writer_committed" and not triggered:
+            triggered = True
+            marker_path.write_text("writer_committed\n", encoding="utf-8")
+            time.sleep(60)
+
+    control_api._save_receipt = hold_after_writer
+    result = control_api.invoke(envelope)
+    if not triggered or result.get("status") == "BLOCKED":
+        print(json.dumps(result), file=sys.stderr)
+        return 2
+    return 0
+
+
+def test_external_driver_kill_between_writer_and_completion(root: Path) -> None:
+    execution_id, review_envelope, _ = _drive_external_typed_step(
+        root, "ext-kill", stop_at_review=True,
+    )
+    with tempfile.TemporaryDirectory(prefix="control-api-kill-") as tmp:
+        tmp_path = Path(tmp)
+        envelope_path = tmp_path / "review-envelope.json"
+        marker_path = tmp_path / "writer-committed.marker"
+        envelope_path.write_text(json.dumps(review_envelope), encoding="utf-8")
+        proc = subprocess.Popen(
+            [
+                sys.executable, str(Path(__file__).resolve()),
+                "--smoke-kill-child", str(root), str(envelope_path), str(marker_path),
+            ],
+            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while not marker_path.exists():
+                assert time.monotonic() <= deadline, "writer_committed marker timeout (30s)"
+                if proc.poll() is not None:
+                    out, err = proc.communicate()
+                    raise AssertionError(f"kill child exited before marker: {proc.returncode} {out} {err}")
+                time.sleep(0.05)
+
+            reports = list((root / "planning/reviews/STEP-001").glob("REVIEW-*.md"))
+            assert len(reports) == 1, reports
+            stored = load_status(root, read_only=True)
+            active_exec = next(item for item in stored["executions"] if item["executionId"] == execution_id)
+            assert active_exec["status"] == "running", active_exec
+
+            proc.kill()
+            returncode = proc.wait(timeout=10)
+            if os.name == "posix":
+                assert returncode == -signal.SIGKILL, returncode
+            else:
+                assert returncode != 0, returncode
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=10)
+
+        commits_after_kill = int(_git_output(root, "rev-list", "--count", "HEAD"))
+        assert len(list((root / "planning/reviews/STEP-001").glob("REVIEW-*.md"))) == 1
+
+        code, recovered = _external_cli(root, review_envelope)
+        assert code == 0 and recovered["outcome"] == "DONE", (code, recovered)
+        commits_after_recovery = int(_git_output(root, "rev-list", "--count", "HEAD"))
+        assert commits_after_recovery == commits_after_kill, (
+            commits_after_kill, commits_after_recovery,
+        )
+        assert len(list((root / "planning/reviews/STEP-001").glob("REVIEW-*.md"))) == 1
+
+        for _ in range(2):
+            code, replay = _external_cli(root, review_envelope)
+            assert code == 0 and replay["outcome"] == "DONE", (code, replay)
+            assert replay["receipt"]["reused"] is True, replay
+        assert int(_git_output(root, "rev-list", "--count", "HEAD")) == commits_after_recovery
+        assert len(list((root / "planning/reviews/STEP-001").glob("REVIEW-*.md"))) == 1
+
+        code, status = _external_cli(root, _envelope(root, "GetExecutionStatus", {"executionId": execution_id}))
+        assert code == 0 and status["outcome"] == "DONE", (code, status)
+
+
+def test_out_of_scope_deletion_and_case_escape(root: Path) -> None:
+    outside_rel = "docs/outside-delete.txt"
+    outside = root / outside_rel
+    original_bytes = b"tracked before baseline\n"
+    outside.write_bytes(original_bytes)
+    git(root, "add", outside_rel)
+    git(root, "commit", "-qm", "tracked file outside mutation scope")
+    head_before = _git_output(root, "rev-parse", "HEAD")
+
+    execution_id = ready_implementation(root, "scope-delete-case")
+    baseline_records = request(root, "GetProjectContext")["inputSnapshot"]["records"]
+    head_before = _git_output(root, "rev-parse", "HEAD")
+
+    if os.name != "nt":
+        posix_probe = root / "SRC/case-escape.txt"
+        posix_probe.parent.mkdir()
+        try:
+            posix_probe.write_text("case escape\n", encoding="utf-8")
+            blocked = proposal(root, execution_id, "case-escape-posix", "execution_result", {"result": "SUCCESS"})
+            assert_error(blocked, "OUT_OF_SCOPE_MUTATION")
+            assert blocked["error"]["details"]["violatingPaths"] == ["SRC/case-escape.txt"], blocked
+            assert blocked["error"]["details"]["requiredGates"]["reasonCode"] == "SCOPE_OR_TRUST_BOUNDARY", blocked
+        finally:
+            posix_probe.unlink(missing_ok=True)
+            posix_probe.parent.rmdir()
+
+    trust_rel = f".HARNESS/TOOLS/scope-case-probe-{os.getpid()}.txt"
+    trust_probe = root / trust_rel
+    upper_root = root / ".HARNESS"
+    upper_tools = upper_root / "TOOLS"
+    created_upper_root = not upper_root.exists()
+    created_upper_tools = not upper_tools.exists()
+    trust_probe.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        trust_probe.write_text("casefold trust probe\n", encoding="utf-8")
+        blocked = proposal(root, execution_id, "case-escape-trust", "execution_result", {"result": "SUCCESS"})
+        assert_error(blocked, "OUT_OF_SCOPE_MUTATION")
+        assert any(
+            item.casefold() == trust_rel.casefold()
+            for item in blocked["error"]["details"]["violatingPaths"]
+        ), blocked
+    finally:
+        trust_probe.unlink(missing_ok=True)
+        if created_upper_tools:
+            upper_tools.rmdir()
+        if created_upper_root:
+            upper_root.rmdir()
+
+    assert _git_output(root, "rev-parse", "HEAD") == head_before
+    assert request(root, "GetProjectContext")["inputSnapshot"]["records"] == baseline_records
+
+    outside.unlink()
+    try:
+        blocked = proposal(root, execution_id, "outside-delete-result", "execution_result", {"result": "SUCCESS"})
+        assert_error(blocked, "OUT_OF_SCOPE_MUTATION")
+        assert blocked["error"]["details"]["violatingPaths"] == [outside_rel], blocked
+        assert _git_output(root, "rev-parse", "HEAD") == head_before
+        assert request(root, "GetExecutionStatus", {"executionId": execution_id})["outcome"] == "RUNNING"
+    finally:
+        outside.write_bytes(original_bytes)
+    assert outside.read_bytes() == original_bytes
+
+    completed = proposal(root, execution_id, "outside-delete-result", "execution_result", {"result": "SUCCESS"})
+    assert completed["outcome"] == "SEMANTIC", completed
+    assert completed["handoff"]["command"] == "STEP REVIEW STEP-001", completed
+
+
+def test_implement_trust_boundary_mutations_blocked(root: Path) -> None:
+    execution_id = ready_implementation(root, "trust-boundary")
+    paths = [
+        ".harness/tools/validate.py",
+        ".harness/harness-policy.toml",
+        ".harness/command-transitions.json",
+        ".claude/settings.json",
+        ".harness/harness-update.toml",
+    ]
+    originals = {rel: (root / rel).read_bytes() for rel in paths}
+    head_before = _git_output(root, "rev-parse", "HEAD")
+    for index, rel in enumerate(paths):
+        suffix = b"\n" if rel.endswith(".json") else b"\n# scope probe\n"
+        (root / rel).write_bytes(originals[rel] + suffix)
+        try:
+            blocked = proposal(
+                root, execution_id, f"trust-boundary-{index}", "execution_result", {"result": "SUCCESS"},
+            )
+            assert_error(blocked, "OUT_OF_SCOPE_MUTATION")
+            assert blocked["error"]["details"]["violatingPaths"] == [rel], blocked
+        finally:
+            (root / rel).write_bytes(originals[rel])
+        assert _git_output(root, "rev-parse", "HEAD") == head_before
+        assert (root / rel).read_bytes() == originals[rel]
+    status = request(root, "GetExecutionStatus", {"executionId": execution_id})
+    assert status["outcome"] == "RUNNING", status
+
+
+def test_model_cannot_inject_required_gates(root: Path) -> None:
+    from planning_contract import read_task, required_gates
+
+    started = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    assert started["outcome"] == "SEMANTIC", started
+    execution_id = started["executionId"]
+    task_before = read_task(root, "STEP-001")["frontmatter"]
+    gates_before = required_gates(root, read_task(root, "STEP-001"))
+    assert task_before["plan"]["status"] != "ready", task_before
+    assert gates_before["level"] != "light", gates_before
+
+    for index, extra in enumerate((
+        {"rigor": "light"},
+        {"requiredGates": {"level": "light"}},
+    )):
+        payload = {**local_payload(), "mutationPaths": ["src"], **extra}
+        result = proposal(root, execution_id, f"inject-gates-{index}", "plan_draft", payload)
+        assert result["status"] == "BLOCKED", result
+        assert result["error"]["code"] == "SEMANTIC_FIELD_INVALID", result
+        task_after = read_task(root, "STEP-001")["frontmatter"]
+        assert task_after["plan"]["status"] == task_before["plan"]["status"], task_after
+        assert required_gates(root, read_task(root, "STEP-001")) == gates_before
+
+
+def test_corrupted_stored_blocker_resumability_rejected(root: Path) -> None:
+    started = request(root, "StartOrResumeStepRun", {"stepId": "STEP-001"})
+    execution_id = started["executionId"]
+    blocker = block_human(root, execution_id, "q-corrupted-resumability")
+    assert blocker["resumableAfterInput"] is True, blocker
+
+    status_path = root / ".harness/local/execution/execution-status.json"
+    data = json.loads(status_path.read_text(encoding="utf-8"))
+    entry = next(item for item in data["executions"] if item["executionId"] == execution_id)
+    stored_blocker = entry["blockedBy"]["details"]["blocker"]
+    assert stored_blocker["resumableAfterInput"] is True, stored_blocker
+    stored_blocker["resumableAfterInput"] = False
+    status_path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert_error(request(root, "GetExecutionStatus", {"executionId": execution_id}), "BLOCKER_INVALID")
+    assert_error(request(root, "ListHumanBlockers"), "BLOCKER_INVALID")
+    assert_error(submit_answer(root, execution_id, blocker["blockerId"], "Ответ"), "BLOCKER_INVALID")
+
+    code, cli_status = _external_cli(root, _envelope(root, "GetExecutionStatus", {"executionId": execution_id}))
+    assert code == 1, (code, cli_status)
+    assert_error(cli_status, "BLOCKER_INVALID")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="control-api-") as tmp:
         root = Path(tmp).resolve()
@@ -2128,6 +2491,12 @@ def main() -> int:
         test_out_of_scope_symlink_escape,
         test_ready_scope_cannot_be_widened,
         test_unattended_dirty_snapshot_and_legacy_gate,
+        test_external_typed_json_smoke,
+        test_external_driver_kill_between_writer_and_completion,
+        test_out_of_scope_deletion_and_case_escape,
+        test_implement_trust_boundary_mutations_blocked,
+        test_model_cannot_inject_required_gates,
+        test_corrupted_stored_blocker_resumability_rejected,
     ):
         with tempfile.TemporaryDirectory(prefix="control-api-authority-") as tmp:
             root = Path(tmp).resolve()
@@ -2139,4 +2508,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 5 and sys.argv[1] == "--smoke-kill-child":
+        raise SystemExit(_smoke_kill_child(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])))
     raise SystemExit(main())
