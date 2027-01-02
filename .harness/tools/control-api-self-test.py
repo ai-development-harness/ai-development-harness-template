@@ -302,6 +302,35 @@ def test_cli_errors(root: Path) -> None:
     assert huge_number.stderr == "", huge_number.stderr
     assert_error(json.loads(huge_number.stdout), "INVALID_JSON")
 
+    step_fixture(root)
+    cp1252_env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+
+    def cp1252_cli(envelope: dict) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(cli)], cwd=root,
+            input=json.dumps(envelope, ensure_ascii=False).encode("utf-8"),
+            capture_output=True, timeout=60, check=False, env=cp1252_env,
+        )
+
+    started = cp1252_cli(_envelope(root, "StartOrResumeStepRun", {"stepId": "STEP-001"}))
+    assert started.returncode == 0 and started.stderr == b"", started
+    execution_id = json.loads(started.stdout.decode("utf-8"))["executionId"]
+    drafted = cp1252_cli(_proposal_envelope(
+        root, execution_id, "cli-utf8-plan-draft", "plan_draft",
+        {
+            "implementationPlan": [{
+                "title": "Обновить модуль", "actions": ["Изменить поведение."],
+                "files": ["src/runtime.py"],
+            }],
+            "mutationPaths": ["src"],
+            "verification": [{"kind": "command", "value": "python3 -V"}],
+        },
+    ))
+    assert drafted.returncode == 0 and drafted.stderr == b"", drafted
+    payload = json.loads(drafted.stdout.decode("utf-8"))
+    assert payload["status"] != "BLOCKED", payload
+    assert "Обновить модуль" in json.dumps(payload, ensure_ascii=False), payload
+
 
 def proposal(root: Path, execution_id: str, proposal_id: str, kind: str, payload: dict) -> dict:
     return request(root, "SubmitSemanticProposal", {
@@ -2075,7 +2104,8 @@ def _git_output(root: Path, *args: str) -> str:
 def _external_cli(root: Path, envelope: dict) -> tuple[int, dict]:
     proc = subprocess.run(
         [sys.executable, str(root / ".harness/tools/control-api.py")],
-        cwd=root, input=json.dumps(envelope), text=True, capture_output=True, timeout=60,
+        cwd=root, input=json.dumps(envelope, ensure_ascii=False), text=True,
+        encoding="utf-8", capture_output=True, timeout=60,
     )
     assert proc.stdout, (proc.returncode, proc.stderr)
     return proc.returncode, json.loads(proc.stdout)
