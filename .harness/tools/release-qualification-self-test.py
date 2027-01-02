@@ -2,6 +2,7 @@
 """Synthetic regression для canonical release-qualification entrypoint."""
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 import shutil
@@ -11,6 +12,15 @@ import tempfile
 
 
 SOURCE = Path(__file__).with_name("release-qualification.py")
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("release_qualification", SOURCE)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def run(
@@ -134,10 +144,24 @@ def main() -> int:
             "checkout-clean-after",
         ], payload
         assert_timing_evidence(payload)
+        default_self_tests = next(
+            item for item in payload["gates"] if item["id"] == "synthetic-self-tests"
+        )
+        assert default_self_tests["timeoutSeconds"] == 600, default_self_tests
         stress_gate = next(
             item for item in payload["gates"] if item["id"] == "bounded-stress-suite"
         )
-        assert stress_gate["timeoutSeconds"] == 330, stress_gate
+        assert stress_gate["timeoutSeconds"] == 600, stress_gate
+
+        module = load_module()
+        assert module.DEFAULT_GATE_TIMEOUT_SECONDS == 600, module.DEFAULT_GATE_TIMEOUT_SECONDS
+        assert module.MAX_GATE_TIMEOUT_SECONDS >= 600, module.MAX_GATE_TIMEOUT_SECONDS
+        for lane_name in ("current", "minimum"):
+            default_commands = {
+                gate_id: timeout
+                for gate_id, _cmd, timeout in module._lane_commands(lane_name)
+            }
+            assert default_commands["synthetic-self-tests"] == 600, default_commands
 
         mismatch = invoke(root, "0" * 40, expect=2)
         assert mismatch["status"] == "BLOCKED", mismatch
@@ -169,7 +193,7 @@ def main() -> int:
         )
         assert gate["status"] == "FAIL", gate
         assert gate["exitCode"] == 7, gate
-        assert gate["timeoutSeconds"] == 300, gate
+        assert gate["timeoutSeconds"] == 600, gate
         assert_timing_evidence(failed)
 
         # Реальный timeout должен стать machine-readable failure без retry.
