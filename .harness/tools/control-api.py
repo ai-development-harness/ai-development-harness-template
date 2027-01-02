@@ -22,7 +22,9 @@ def main() -> int:
             result = _error(None, "INVALID_JSON", f"invalid request JSON: {exc}")
         else:
             result = invoke(request)
-    sys.stdout.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n")
+    encoded = (json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    sys.stdout.buffer.write(encoded)
+    sys.stdout.buffer.flush()
     return 1 if result.get("status") == "BLOCKED" else 0
 
 
