@@ -1,8 +1,8 @@
 ---
 name: architect
 description: "Analyze durable architectural decisions, trade-offs, boundaries and ADR needs."
-model: opus
-effort: max
+model: fable
+effort: high
 permissionMode: plan
 ---
 

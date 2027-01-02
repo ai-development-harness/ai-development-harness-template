@@ -7,7 +7,7 @@ model = "gpt-6.1-sol"
 
 # Reasoning effort роли; источник — agent-profiles.toml -> effort_codex.
 # Пример: "low", "medium", "high", "xhigh" или "max".
-model_reasoning_effort = "medium"
+model_reasoning_effort = "high"
 
 # Доступ роли к файловой системе; источник — agent-profiles.toml -> sandbox_codex.
 # Пример: "read-only" или "workspace-write".

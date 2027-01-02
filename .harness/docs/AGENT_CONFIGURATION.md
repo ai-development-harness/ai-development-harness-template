@@ -15,35 +15,35 @@ Harness отделяет **роль** от конкретного AI runtime. К
 
 | Роль | Модель | Effort | Sandbox | Verbosity |
 |---|---|---|---|---|
-| initializer | gpt-6-astra | max | workspace-write | low |
-| architect | gpt-6-astra | max | read-only | low |
-| planner | gpt-6-astra | max | read-only | low |
-| implementer | gpt-6.1-sol | medium | workspace-write | low |
-| reviewer | gpt-6-astra | max | read-only | low |
-| security-reviewer | gpt-6-astra | max | read-only | low |
+| initializer | gpt-6-astra | high | workspace-write | low |
+| architect | gpt-6-astra | high | read-only | low |
+| planner | gpt-6-astra | high | read-only | low |
+| implementer | gpt-6.1-sol | high | workspace-write | low |
+| reviewer | gpt-6-astra | high | read-only | low |
+| security-reviewer | gpt-6-astra | high | read-only | low |
 | test-reviewer | gpt-6.1-sol | medium | read-only | low |
-| docs | gpt-6.1-sol | medium | workspace-write | low |
-| mechanic | gpt-6.1-sol | medium | workspace-write | low |
-| skill-curator | gpt-6-astra | medium | workspace-write | low |
-| git-operator | gpt-6.1-sol | medium | workspace-write | low |
+| docs | gpt-6.1-terra | low | workspace-write | low |
+| mechanic | gpt-6.1-terra | low | workspace-write | low |
+| skill-curator | gpt-6.1-sol | medium | workspace-write | low |
+| git-operator | gpt-6.1-terra | low | workspace-write | low |
 | harness-updater | gpt-6-astra | high | workspace-write | low |
 
 ### Claude Code
 
 | Роль | Модель | Effort | Permission |
 |---|---|---|---|
-| initializer | opus | max | default |
-| architect | opus | max | plan |
-| planner | opus | max | plan |
-| implementer | opus | medium | default |
-| reviewer | opus | max | plan |
-| security-reviewer | opus | max | plan |
+| initializer | fable | high | default |
+| architect | fable | high | plan |
+| planner | fable | high | plan |
+| implementer | opus | high | default |
+| reviewer | fable | high | plan |
+| security-reviewer | fable | high | plan |
 | test-reviewer | opus | medium | plan |
-| docs | opus | medium | default |
-| mechanic | opus | medium | default |
+| docs | sonnet | low | default |
+| mechanic | sonnet | low | default |
 | skill-curator | opus | medium | default |
-| git-operator | opus | medium | default |
-| harness-updater | opus | high | default |
+| git-operator | sonnet | low | default |
+| harness-updater | fable | high | default |
 <!-- AGENT-PROFILES:END -->
 
 Family aliases в Claude Code выбраны намеренно: они позволяют runtime использовать актуальную разрешённую модель семейства. Проект при необходимости может закрепить конкретный model ID.
@@ -211,12 +211,7 @@ Harness не вводит искусственный `.codex/config.local.toml` 
 
 ### Quality-first
 
-- initializer/architect/planner/reviewer/security-reviewer: сильнейшая настроенная модель + `max`;
-- `max` используется здесь намеренно: эти роли принимают или проверяют решения, которые определяют scope и архитектурные границы до дорогой product mutation;
-- повышение effort **не заменяет** semantic gates, architect escalation и independent review; оно усиливает reasoning внутри уже ограниченного contract;
-- implementer: сильная/balanced модель, Medium или High для critical STEP;
-- test-reviewer: Medium при сложной test surface;
-- harness-updater: High, потому что запускается редко и ошибка может повредить protocol layer.
+Шаблон использует [базовый профиль](#базовый-профиль). Для планирования, архитектуры и независимого ревью выбраны старшие модели. Уровень effort не отменяет обязательные проверки и независимое ревью.
 
 ### Balanced
 
@@ -243,7 +238,7 @@ Budget-first не отменяет security/release gates для high-risk из�
 
 ## Git operator
 
-Задача в основном механическая, но требует аккуратно классифицировать diff, отделять unrelated files и формировать commit/PR metadata. Low допустим для очень простого репозитория, но Medium является более безопасным default. Git operator не должен принимать архитектурные решения и не заменяет reviewer.
+Задача в основном механическая, но требует аккуратно классифицировать diff, отделять unrelated files и формировать commit/PR metadata. Если классификация изменений требует дополнительного анализа, можно повысить effort до Medium. Git operator не должен принимать архитектурные решения и не заменяет reviewer.
 
 ## Harness updater
 
