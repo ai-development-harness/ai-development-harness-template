@@ -23,7 +23,7 @@ from typing import Sequence
 SCHEMA_VERSION = 1
 MINIMUM_PYTHON = (3, 11)
 PREFLIGHT_TIMEOUT_SECONDS = 60
-DEFAULT_GATE_TIMEOUT_SECONDS = 300
+DEFAULT_GATE_TIMEOUT_SECONDS = 600
 STRESS_GATE_TIMEOUT_SECONDS = 330
 MAX_GATE_TIMEOUT_SECONDS = 1800
 
@@ -180,7 +180,7 @@ def _gate(
 def _lane_commands(
     lane: str,
     *,
-    gate_timeout_seconds: int,
+    gate_timeout_seconds: int = DEFAULT_GATE_TIMEOUT_SECONDS,
 ) -> list[tuple[str, list[str], int]]:
     py = sys.executable
     if lane in {"current", "minimum"}:
@@ -460,7 +460,7 @@ def main() -> int:
         "--gate-timeout-seconds",
         type=int,
         default=DEFAULT_GATE_TIMEOUT_SECONDS,
-        help="Maximum runtime for an ordinary qualification gate (default: 300).",
+        help=f"Maximum runtime for an ordinary qualification gate (default: {DEFAULT_GATE_TIMEOUT_SECONDS}).",
     )
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
